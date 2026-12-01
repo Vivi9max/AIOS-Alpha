@@ -1,0 +1,828 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
+
+type Project = {
+  id: string;
+  title: string;
+  businessType: string;
+  platform: string;
+  goal: string;
+  productDescription: string;
+  audience: string;
+  style: string;
+  durationSeconds: number;
+  aspectRatio: "9:16" | "16:9" | "1:1";
+  language: "zh-CN" | "en" | "ja";
+  budgetRange: string;
+  status: "draft" | "submitted";
+  createdAt: number;
+  updatedAt: number;
+};
+
+const initialForm = {
+  title: "",
+  businessType: "Home improvement",
+  platform: "抖音 / TikTok",
+  goal: "获客转化",
+  productDescription: "",
+  audience: "",
+  style: "真实质感、商业广告",
+  durationSeconds: 30,
+  aspectRatio: "9:16" as const,
+  language: "zh-CN" as const,
+  budgetRange: "待沟通",
+};
+
+const inputStyle: React.CSSProperties = {
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "12px 13px",
+  border: "1px solid #d5dbe5",
+  borderRadius: 10,
+  background: "#fff",
+  color: "#172033",
+  fontSize: 15,
+};
+
+const labelStyle: React.CSSProperties = {
+  display: "block",
+  fontSize: 13,
+  fontWeight: 650,
+  marginBottom: 7,
+  color: "#344054",
+};
+
+export default function ContentFactoryPage() {
+  const [form, setForm] =
+    useState(initialForm);
+
+  const [projects, setProjects] =
+    useState<Project[]>([]);
+
+  const [loading, setLoading] =
+    useState(true);
+
+  const [saving, setSaving] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
+
+  const [notice, setNotice] =
+    useState("");
+
+  const refresh = useCallback(
+    async () => {
+      setLoading(true);
+      setError("");
+
+      try {
+        const response = await fetch(
+          "/api/content-factory/projects",
+          {
+            cache: "no-store",
+          },
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.error || "项目读取失败",
+          );
+        }
+
+        setProjects(data.projects || []);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "项目读取失败",
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  function update<
+    K extends keyof typeof initialForm
+  >(
+    key: K,
+    value: (typeof initialForm)[K],
+  ) {
+    setForm((current) => ({
+      ...current,
+      [key]: value,
+    }));
+  }
+
+  async function createProject(
+    submit: boolean,
+  ) {
+    if (
+      !form.title.trim() ||
+      !form.productDescription.trim()
+    ) {
+      setError(
+        "请填写项目名称和产品 / 服务介绍。",
+      );
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const response = await fetch(
+        "/api/content-factory/projects",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ...form,
+            status: submit
+              ? "submitted"
+              : "draft",
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || "项目创建失败",
+        );
+      }
+
+      setNotice(
+        submit
+          ? "需求已提交，项目已保存。"
+          : "草稿项目已保存。",
+      );
+
+      setForm(initialForm);
+
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "项目创建失败",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeProject(
+    id: string,
+  ) {
+    if (
+      !window.confirm(
+        "确定删除这个项目吗？此操作不可撤销。",
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `/api/content-factory/projects?id=${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || "删除失败",
+        );
+      }
+
+      await refresh();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "删除失败",
+      );
+    }
+  }
+
+  return (
+    <main
+      style={{
+        minHeight: "100vh",
+        background: "#f5f7fb",
+        color: "#182230",
+        padding: "28px 16px 56px",
+      }}
+    >
+      <div
+        style={{
+          maxWidth: 960,
+          margin: "0 auto",
+        }}
+      >
+        <header
+          style={{
+            marginBottom: 26,
+          }}
+        >
+          <p
+            style={{
+              color: "#475467",
+              fontSize: 12,
+              letterSpacing: 1.5,
+              fontWeight: 700,
+            }}
+          >
+            AIOS ALPHA · CREATIVE WORKSPACE
+          </p>
+
+          <h1
+            style={{
+              fontSize: "clamp(28px, 6vw, 40px)",
+              lineHeight: 1.12,
+              margin: "8px 0 10px",
+            }}
+          >
+            AI Content Factory
+          </h1>
+
+          <p
+            style={{
+              color: "#667085",
+              lineHeight: 1.65,
+              margin: 0,
+            }}
+          >
+            创建商业视频制作项目，提交需求并管理项目记录。
+            真实素材生成与成片交付将在后续生产模块接入。
+          </p>
+        </header>
+
+        <section
+          style={{
+            background: "#fff",
+            border: "1px solid #e4e7ec",
+            borderRadius: 18,
+            padding: 20,
+            marginBottom: 22,
+          }}
+        >
+          <h2
+            style={{
+              fontSize: 20,
+              margin: "0 0 18px",
+            }}
+          >
+            创建制作需求
+          </h2>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns:
+                "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
+              gap: 15,
+            }}
+          >
+            <label>
+              <span style={labelStyle}>
+                项目名称 *
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.title}
+                maxLength={100}
+                onChange={(event) =>
+                  update("title", event.target.value)
+                }
+                placeholder="例如：深圳家装获客短视频"
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                行业 / 业务类型
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.businessType}
+                maxLength={80}
+                onChange={(event) =>
+                  update(
+                    "businessType",
+                    event.target.value,
+                  )
+                }
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                发布平台
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.platform}
+                maxLength={80}
+                onChange={(event) =>
+                  update(
+                    "platform",
+                    event.target.value,
+                  )
+                }
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                视频目标
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.goal}
+                maxLength={120}
+                onChange={(event) =>
+                  update("goal", event.target.value)
+                }
+              />
+            </label>
+
+            <label
+              style={{
+                gridColumn: "1 / -1",
+              }}
+            >
+              <span style={labelStyle}>
+                产品 / 服务介绍 *
+              </span>
+
+              <textarea
+                style={{
+                  ...inputStyle,
+                  minHeight: 100,
+                  resize: "vertical",
+                }}
+                value={form.productDescription}
+                maxLength={3000}
+                onChange={(event) =>
+                  update(
+                    "productDescription",
+                    event.target.value,
+                  )
+                }
+                placeholder="介绍产品特点、服务内容、核心卖点、价格或优惠信息。"
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                目标受众
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.audience}
+                maxLength={300}
+                onChange={(event) =>
+                  update(
+                    "audience",
+                    event.target.value,
+                  )
+                }
+                placeholder="例如：深圳准备装修的业主"
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                视觉风格
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.style}
+                maxLength={200}
+                onChange={(event) =>
+                  update("style", event.target.value)
+                }
+              />
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                视频时长
+              </span>
+
+              <select
+                style={inputStyle}
+                value={form.durationSeconds}
+                onChange={(event) =>
+                  update(
+                    "durationSeconds",
+                    Number(event.target.value) as
+                      | 15
+                      | 30
+                      | 45
+                      | 60,
+                  )
+                }
+              >
+                {[15, 30, 45, 60].map((number) => (
+                  <option
+                    key={number}
+                    value={number}
+                  >
+                    {number} 秒
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                画面比例
+              </span>
+
+              <select
+                style={inputStyle}
+                value={form.aspectRatio}
+                onChange={(event) =>
+                  update(
+                    "aspectRatio",
+                    event.target.value as
+                      typeof form.aspectRatio,
+                  )
+                }
+              >
+                <option value="9:16">
+                  竖屏 9:16
+                </option>
+                <option value="16:9">
+                  横屏 16:9
+                </option>
+                <option value="1:1">
+                  方形 1:1
+                </option>
+              </select>
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                内容语言
+              </span>
+
+              <select
+                style={inputStyle}
+                value={form.language}
+                onChange={(event) =>
+                  update(
+                    "language",
+                    event.target.value as
+                      typeof form.language,
+                  )
+                }
+              >
+                <option value="zh-CN">
+                  简体中文
+                </option>
+                <option value="en">
+                  English
+                </option>
+                <option value="ja">
+                  日本語
+                </option>
+              </select>
+            </label>
+
+            <label>
+              <span style={labelStyle}>
+                预算范围
+              </span>
+
+              <input
+                style={inputStyle}
+                value={form.budgetRange}
+                maxLength={100}
+                onChange={(event) =>
+                  update(
+                    "budgetRange",
+                    event.target.value,
+                  )
+                }
+              />
+            </label>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 20,
+            }}
+          >
+            <button
+              disabled={saving}
+              onClick={() =>
+                void createProject(false)
+              }
+              style={buttonStyle("secondary")}
+            >
+              {saving ? "保存中…" : "保存草稿"}
+            </button>
+
+            <button
+              disabled={saving}
+              onClick={() =>
+                void createProject(true)
+              }
+              style={buttonStyle("primary")}
+            >
+              {saving ? "提交中…" : "提交制作需求"}
+            </button>
+          </div>
+
+          <p
+            style={{
+              color: "#667085",
+              fontSize: 12,
+              lineHeight: 1.6,
+              marginBottom: 0,
+            }}
+          >
+            当前阶段仅建立项目与保存需求，不会自动调用付费图片、视频或配音供应商。
+          </p>
+        </section>
+
+        {error && (
+          <p
+            role="alert"
+            style={{
+              background: "#fff1f0",
+              color: "#b42318",
+              borderRadius: 10,
+              padding: 12,
+            }}
+          >
+            {error}
+          </p>
+        )}
+
+        {notice && (
+          <p
+            role="status"
+            style={{
+              background: "#ecfdf3",
+              color: "#027a48",
+              borderRadius: 10,
+              padding: 12,
+            }}
+          >
+            {notice}
+          </p>
+        )}
+
+        <section>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              marginBottom: 12,
+            }}
+          >
+            <h2
+              style={{
+                fontSize: 20,
+                margin: 0,
+              }}
+            >
+              我的项目
+            </h2>
+
+            <button
+              onClick={() => void refresh()}
+              style={buttonStyle("secondary")}
+            >
+              刷新
+            </button>
+          </div>
+
+          {loading ? (
+            <p style={{ color: "#667085" }}>
+              正在读取项目…
+            </p>
+          ) : projects.length === 0 ? (
+            <div
+              style={{
+                background: "#fff",
+                border: "1px dashed #cbd5e1",
+                borderRadius: 14,
+                padding: 24,
+                color: "#667085",
+                textAlign: "center",
+              }}
+            >
+              还没有项目。创建第一个视频制作需求吧。
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gap: 12,
+              }}
+            >
+              {projects.map((project) => (
+                <article
+                  key={project.id}
+                  style={{
+                    background: "#fff",
+                    border: "1px solid #e4e7ec",
+                    borderRadius: 14,
+                    padding: 17,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      justifyContent: "space-between",
+                      gap: 10,
+                    }}
+                  >
+                    <div>
+                      <h3
+                        style={{
+                          margin: "0 0 6px",
+                          fontSize: 17,
+                        }}
+                      >
+                        {project.title}
+                      </h3>
+
+                      <p
+                        style={{
+                          margin: 0,
+                          color: "#667085",
+                          fontSize: 13,
+                        }}
+                      >
+                        {project.businessType}
+                        {" · "}
+                        {project.platform}
+                        {" · "}
+                        {project.durationSeconds}s
+                        {" · "}
+                        {project.aspectRatio}
+                      </p>
+                    </div>
+
+                    <span
+                      style={{
+                        fontSize: 12,
+                        borderRadius: 20,
+                        padding: "5px 10px",
+                        background:
+                          project.status === "submitted"
+                            ? "#eff8ff"
+                            : "#f2f4f7",
+                        color:
+                          project.status === "submitted"
+                            ? "#175cd3"
+                            : "#475467",
+                        height: "fit-content",
+                      }}
+                    >
+                      {project.status === "submitted"
+                        ? "已提交"
+                        : "草稿"}
+                    </span>
+                  </div>
+
+                  <p
+                    style={{
+                      color: "#475467",
+                      fontSize: 14,
+                      lineHeight: 1.55,
+                      margin: "12px 0",
+                    }}
+                  >
+                    {project.productDescription}
+                  </p>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
+                  >
+                    <small
+                      style={{
+                        color: "#98a2b3",
+                      }}
+                    >
+                      创建于{" "}
+                      {new Date(
+                        project.createdAt,
+                      ).toLocaleString()}
+                    </small>
+
+                    <button
+                      onClick={() =>
+                        void removeProject(project.id)
+                      }
+                      style={{
+                        ...buttonStyle("danger"),
+                        padding: "7px 11px",
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <footer
+          style={{
+            marginTop: 32,
+            color: "#98a2b3",
+            fontSize: 12,
+            lineHeight: 1.6,
+          }}
+        >
+          C172.1 · Project Foundation.
+          项目使用本浏览器匿名会话标识归属；
+          清除 Cookie 或更换浏览器可能无法找回原项目。
+          正式账户与多设备同步尚未包含。
+        </footer>
+      </div>
+    </main>
+  );
+}
+
+function buttonStyle(
+  kind: "primary" | "secondary" | "danger",
+): React.CSSProperties {
+  const base: React.CSSProperties = {
+    border: 0,
+    borderRadius: 10,
+    padding: "11px 16px",
+    fontSize: 14,
+    fontWeight: 650,
+    cursor: "pointer",
+  };
+
+  if (kind === "primary") {
+    return {
+      ...base,
+      background: "#175cd3",
+      color: "#fff",
+    };
+  }
+
+  if (kind === "danger") {
+    return {
+      ...base,
+      background: "#fff",
+      color: "#b42318",
+      border: "1px solid #fecdca",
+    };
+  }
+
+  return {
+    ...base,
+    background: "#f2f4f7",
+    color: "#344054",
+  };
+}
