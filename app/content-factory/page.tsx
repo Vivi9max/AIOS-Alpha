@@ -59,6 +59,65 @@ const labelStyle: React.CSSProperties = {
   color: "#344054",
 };
 
+type StoryboardScene = {
+  id?: string;
+  title?: string;
+  description?: string;
+  narration?: string;
+  visualPrompt?: string;
+  videoPrompt?: string;
+  durationSeconds?: number;
+};
+
+type ProductionPlan = {
+  storyboard?: StoryboardScene[];
+  scenes?: StoryboardScene[];
+  warnings?: string[];
+  summary?: string;
+  [key: string]: unknown;
+};
+
+type PlanState = {
+  status: "idle" | "loading" | "success" | "error";
+  plan?: ProductionPlan;
+  error?: string;
+};
+
+function extractScenes(
+  plan: ProductionPlan | undefined,
+): StoryboardScene[] {
+  if (!plan) {
+    return [];
+  }
+
+  if (Array.isArray(plan.storyboard)) {
+    return plan.storyboard;
+  }
+
+  if (Array.isArray(plan.scenes)) {
+    return plan.scenes;
+  }
+
+  return [];
+}
+
+function extractWarnings(
+  plan: ProductionPlan | undefined,
+): string[] {
+  if (!plan) {
+    return [];
+  }
+
+  if (Array.isArray(plan.warnings)) {
+    return plan.warnings.filter(
+      (item): item is string =>
+        typeof item === "string",
+    );
+  }
+
+  return [];
+}
+
 export default function ContentFactoryPage() {
   const [form, setForm] =
     useState(initialForm);
@@ -77,6 +136,9 @@ export default function ContentFactoryPage() {
 
   const [notice, setNotice] =
     useState("");
+
+  const [plans, setPlans] =
+    useState<Record<string, PlanState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -188,6 +250,90 @@ export default function ContentFactoryPage() {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function planProject(
+    project: Project,
+  ) {
+    setPlans((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const promptParts = [
+        project.productDescription,
+        project.audience
+          ? `目标受众：${project.audience}`
+          : "",
+        project.goal
+          ? `视频目标：${project.goal}`
+          : "",
+        project.businessType
+          ? `行业：${project.businessType}`
+          : "",
+      ].filter(
+        (part) => part.trim().length > 0,
+      );
+
+      const response = await fetch(
+        "/api/media",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            operation: "plan",
+            prompt: promptParts.join("\n"),
+            title: project.title,
+            description:
+              project.productDescription,
+            language: project.language,
+            aspectRatio: project.aspectRatio,
+            targetPlatform: project.platform,
+            durationSeconds:
+              project.durationSeconds,
+            style: project.style,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error || "制作规划生成失败",
+        );
+      }
+
+      const plan: ProductionPlan =
+        (data.plan as ProductionPlan) ||
+        (data.data as ProductionPlan) ||
+        (data.result as ProductionPlan) ||
+        (data as ProductionPlan);
+
+      setPlans((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          plan,
+        },
+      }));
+    } catch (err) {
+      setPlans((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "制作规划生成失败",
+        },
+      }));
     }
   }
 
@@ -828,18 +974,331 @@ export default function ContentFactoryPage() {
                       ).toLocaleString()}
                     </small>
 
-                    <button
-                      onClick={() =>
-                        void removeProject(project.id)
-                      }
+                    <div
                       style={{
-                        ...buttonStyle("danger"),
-                        padding: "7px 11px",
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        justifyContent: "flex-end",
                       }}
                     >
-                      删除
-                    </button>
+                      <button
+                        disabled={
+                          plans[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void planProject(project)
+                        }
+                        style={{
+                          ...buttonStyle("primary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {plans[project.id]?.status ===
+                        "loading"
+                          ? "规划中…"
+                          : "生成制作规划"}
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          void removeProject(project.id)
+                        }
+                        style={{
+                          ...buttonStyle("danger"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
+
+                  {plans[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在生成制作规划…
+                    </p>
+                  )}
+
+                  {plans[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {plans[project.id]?.error ||
+                        "制作规划生成失败"}
+                    </p>
+                  )}
+
+                  {plans[project.id]?.status ===
+                    "success" && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      {(() => {
+                        const plan =
+                          plans[project.id]?.plan;
+                        const scenes =
+                          extractScenes(plan);
+                        const warnings =
+                          extractWarnings(plan);
+
+                        if (
+                          !plan ||
+                          (scenes.length === 0 &&
+                            warnings.length === 0 &&
+                            !plan.summary)
+                        ) {
+                          return (
+                            <p
+                              style={{
+                                color: "#667085",
+                                fontSize: 13,
+                                margin: 0,
+                              }}
+                            >
+                              规划已返回，但没有可展示的分镜内容。
+                            </p>
+                          );
+                        }
+
+                        return (
+                          <>
+                            {typeof plan.summary ===
+                              "string" &&
+                              plan.summary.trim()
+                                .length > 0 && (
+                              <p
+                                style={{
+                                  color: "#344054",
+                                  fontSize: 14,
+                                  lineHeight: 1.6,
+                                  margin: "0 0 12px",
+                                }}
+                              >
+                                {plan.summary}
+                              </p>
+                            )}
+
+                            {scenes.length > 0 && (
+                              <div
+                                style={{
+                                  display: "grid",
+                                  gap: 10,
+                                }}
+                              >
+                                {scenes.map(
+                                  (scene, index) => (
+                                    <div
+                                      key={
+                                        scene.id ||
+                                        `${project.id}-scene-${index}`
+                                      }
+                                      style={{
+                                        border:
+                                          "1px solid #e4e7ec",
+                                        borderRadius: 12,
+                                        padding: 12,
+                                        background:
+                                          "#fafbfc",
+                                      }}
+                                    >
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          flexWrap: "wrap",
+                                          justifyContent:
+                                            "space-between",
+                                          alignItems:
+                                            "center",
+                                          gap: 8,
+                                          marginBottom: 8,
+                                        }}
+                                      >
+                                        <strong
+                                          style={{
+                                            fontSize: 14,
+                                            color:
+                                              "#182230",
+                                          }}
+                                        >
+                                          {scene.title ||
+                                            `分镜 ${
+                                              index + 1
+                                            }`}
+                                        </strong>
+
+                                        {typeof scene.durationSeconds ===
+                                          "number" && (
+                                          <span
+                                            style={{
+                                              fontSize: 12,
+                                              color:
+                                                "#475467",
+                                              background:
+                                                "#f2f4f7",
+                                              borderRadius: 20,
+                                              padding:
+                                                "3px 9px",
+                                            }}
+                                          >
+                                            {
+                                              scene.durationSeconds
+                                            }
+                                            秒
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {scene.description && (
+                                        <p
+                                          style={{
+                                            margin:
+                                              "0 0 6px",
+                                            fontSize: 13,
+                                            color:
+                                              "#475467",
+                                            lineHeight: 1.55,
+                                          }}
+                                        >
+                                          {
+                                            scene.description
+                                          }
+                                        </p>
+                                      )}
+
+                                      {scene.narration && (
+                                        <p
+                                          style={{
+                                            margin:
+                                              "0 0 6px",
+                                            fontSize: 13,
+                                            color:
+                                              "#344054",
+                                            lineHeight: 1.55,
+                                          }}
+                                        >
+                                          <strong>
+                                            旁白：
+                                          </strong>
+                                          {
+                                            scene.narration
+                                          }
+                                        </p>
+                                      )}
+
+                                      {scene.visualPrompt && (
+                                        <p
+                                          style={{
+                                            margin:
+                                              "0 0 6px",
+                                            fontSize: 12,
+                                            color:
+                                              "#667085",
+                                            lineHeight: 1.55,
+                                          }}
+                                        >
+                                          <strong>
+                                            画面提示：
+                                          </strong>
+                                          {
+                                            scene.visualPrompt
+                                          }
+                                        </p>
+                                      )}
+
+                                      {scene.videoPrompt && (
+                                        <p
+                                          style={{
+                                            margin: 0,
+                                            fontSize: 12,
+                                            color:
+                                              "#667085",
+                                            lineHeight: 1.55,
+                                          }}
+                                        >
+                                          <strong>
+                                            视频提示：
+                                          </strong>
+                                          {
+                                            scene.videoPrompt
+                                          }
+                                        </p>
+                                      )}
+                                    </div>
+                                  ),
+                                )}
+                              </div>
+                            )}
+
+                            {warnings.length > 0 && (
+                              <ul
+                                style={{
+                                  margin:
+                                    "12px 0 0",
+                                  padding:
+                                    "10px 12px 10px 26px",
+                                  background:
+                                    "#fffaeb",
+                                  borderRadius: 10,
+                                  color: "#93370d",
+                                  fontSize: 12,
+                                  lineHeight: 1.55,
+                                }}
+                              >
+                                {warnings.map(
+                                  (warning, index) => (
+                                    <li
+                                      key={`${project.id}-warn-${index}`}
+                                    >
+                                      {warning}
+                                    </li>
+                                  ),
+                                )}
+                              </ul>
+                            )}
+
+                            <p
+                              style={{
+                                margin:
+                                  "10px 0 0",
+                                fontSize: 11,
+                                color: "#98a2b3",
+                                lineHeight: 1.5,
+                              }}
+                            >
+                              以上为规划结果，尚未生成任何图片、视频或配音资产。
+                            </p>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </article>
               ))}
             </div>
