@@ -154,6 +154,9 @@ const copy: Record<
     adAcquisition: string;
     adAcquisitionDetail: string;
 
+    contentFactoryProjects: string;
+    contentFactoryProjectsDetail: string;
+
     revenueLedger: string;
     revenueLedgerDetail: string;
 
@@ -326,6 +329,11 @@ const copy: Record<
       "AIOS Ad Acquisition",
     adAcquisitionDetail:
       "Discover and validate evidence-backed Shenzhen home-improvement prospects",
+
+    contentFactoryProjects:
+      "Content Factory Projects",
+    contentFactoryProjectsDetail:
+      "View all customer-created Content Factory projects (Founder read-only)",
 
     revenueLedger:
       "Founder Revenue Ledger",
@@ -524,6 +532,11 @@ const copy: Record<
     adAcquisitionDetail:
       "发现并验证深圳家装、旧房局改、全屋定制真实候选客户",
 
+    contentFactoryProjects:
+      "Content Factory 项目总览",
+    contentFactoryProjectsDetail:
+      "查看客户会话创建的全部项目（Founder 只读）",
+
     revenueLedger:
       "收入与订单账本",
     revenueLedgerDetail:
@@ -720,6 +733,11 @@ const copy: Record<
       "AIOS 広告顧客獲得",
     adAcquisitionDetail:
       "深圳の住宅リフォーム候補顧客を公開証拠に基づいて発見・検証",
+
+    contentFactoryProjects:
+      "Content Factory プロジェクト一覧",
+    contentFactoryProjectsDetail:
+      "顧客セッションで作成された全プロジェクトを表示（Founder 読み取り専用）",
 
     revenueLedger:
       "Founder 収益台帳",
@@ -1755,6 +1773,17 @@ export default function FounderPage() {
             }
             detail={
               t.autonomousDevelopmentDetail
+            }
+          />
+
+          <ActionLink
+            href="/founder/content-factory"
+            icon="🎬"
+            title={
+              t.contentFactoryProjects
+            }
+            detail={
+              t.contentFactoryProjectsDetail
             }
           />
 
