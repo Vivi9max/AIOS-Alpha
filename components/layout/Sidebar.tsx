@@ -94,6 +94,8 @@ const productCopy = {
     globalDescription: "Global AIOS workspace",
     cn: "AIOS CN",
     cnDescription: "China AIOS workspace",
+    factory: "Content Factory",
+    factoryDescription: "AI commercial content production",
     workspace: "Workspace",
     projects: "Projects",
   },
@@ -103,6 +105,8 @@ const productCopy = {
     globalDescription: "全球 AIOS 工作空间",
     cn: "AIOS CN",
     cnDescription: "中国 AIOS 工作空间",
+    factory: "Content Factory",
+    factoryDescription: "AI 商业内容生产系统",
     workspace: "工作区",
     projects: "项目",
   },
@@ -112,6 +116,8 @@ const productCopy = {
     globalDescription: "グローバル AIOS ワークスペース",
     cn: "AIOS CN",
     cnDescription: "中国向け AIOS ワークスペース",
+    factory: "Content Factory",
+    factoryDescription: "AI 商用コンテンツ制作",
     workspace: "ワークスペース",
     projects: "プロジェクト",
   },
@@ -141,6 +147,10 @@ export default function Sidebar() {
   const isCN =
     pathname === "/cn" ||
     pathname.startsWith("/cn/");
+
+  const isFactory =
+    pathname === "/content-factory" ||
+    pathname.startsWith("/content-factory/");
 
   const menus = isCN
     ? cnMenus
@@ -185,7 +195,7 @@ export default function Sidebar() {
 
         <ProductLink
           href="/workspace"
-          active={!isCN}
+          active={!isCN && !isFactory}
           title={copy.global}
           description={copy.globalDescription}
         />
@@ -196,6 +206,14 @@ export default function Sidebar() {
           title={copy.cn}
           description={copy.cnDescription}
           cn
+        />
+
+        <ProductLink
+          href="/content-factory"
+          active={isFactory}
+          title={copy.factory}
+          description={copy.factoryDescription}
+          factory
         />
       </div>
 
@@ -330,12 +348,14 @@ function ProductLink({
   title,
   description,
   cn = false,
+  factory = false,
 }: {
   href: string;
   active: boolean;
   title: string;
   description: string;
   cn?: boolean;
+  factory?: boolean;
 }) {
   return (
     <Link
@@ -344,7 +364,7 @@ function ProductLink({
       className={[
         "aios-product-link",
         active ? "active" : "",
-        cn ? "cn" : "global",
+        cn ? "cn" : factory ? "factory" : "global",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -353,7 +373,7 @@ function ProductLink({
         className="aios-product-link-mark"
         aria-hidden="true"
       >
-        {cn ? "CN" : "G"}
+        {cn ? "CN" : factory ? "CF" : "G"}
       </span>
 
       <span className="aios-product-link-copy">
