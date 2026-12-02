@@ -297,6 +297,26 @@ export default function ContentFactoryPage() {
             >
               ← AIOS Global 工作区
             </Link>
+
+            <Link
+              href="/cn"
+              prefetch={false}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "9px 13px",
+                border: "1px solid #d0d5dd",
+                borderRadius: 10,
+                background: "#fff",
+                color: "#344054",
+                fontSize: 14,
+                fontWeight: 650,
+                textDecoration: "none",
+              }}
+            >
+              ◉ AIOS CN 中国工作区
+            </Link>
           </nav>
           
           <p
