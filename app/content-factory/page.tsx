@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import {
   useCallback,
   useEffect,
@@ -246,6 +248,57 @@ export default function ContentFactoryPage() {
             marginBottom: 26,
           }}
         >
+          <nav
+            aria-label="Main navigation"
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 10,
+              marginBottom: 22,
+            }}
+          >
+            <Link
+              href="/"
+              prefetch={false}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "9px 13px",
+                border: "1px solid #d0d5dd",
+                borderRadius: 10,
+                background: "#fff",
+                color: "#344054",
+                fontSize: 14,
+                fontWeight: 650,
+                textDecoration: "none",
+              }}
+            >
+              <span aria-hidden="true">⌂</span>
+              返回 AIOS 首页
+            </Link>
+
+            <Link
+              href="/workspace"
+              prefetch={false}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "9px 13px",
+                border: "1px solid #d0d5dd",
+                borderRadius: 10,
+                background: "#fff",
+                color: "#344054",
+                fontSize: 14,
+                fontWeight: 650,
+                textDecoration: "none",
+              }}
+            >
+              ← AIOS Global 工作区
+            </Link>
+          </nav>
+          
           <p
             style={{
               color: "#475467",
