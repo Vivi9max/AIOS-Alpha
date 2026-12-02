@@ -157,6 +157,9 @@ const copy: Record<
     contentFactoryProjects: string;
     contentFactoryProjectsDetail: string;
 
+    openContentFactory: string;
+    openContentFactoryDetail: string;
+
     revenueLedger: string;
     revenueLedgerDetail: string;
 
@@ -334,6 +337,11 @@ const copy: Record<
       "Content Factory Projects",
     contentFactoryProjectsDetail:
       "View all customer-created Content Factory projects (Founder read-only)",
+
+    openContentFactory:
+      "Open Content Factory",
+    openContentFactoryDetail:
+      "Create and produce AI-powered content in the Content Factory workspace",
 
     revenueLedger:
       "Founder Revenue Ledger",
@@ -537,6 +545,11 @@ const copy: Record<
     contentFactoryProjectsDetail:
       "查看客户会话创建的全部项目（Founder 只读）",
 
+    openContentFactory:
+      "打开 Content Factory",
+    openContentFactoryDetail:
+      "在 Content Factory 工作空间中创建并生产 AI 内容",
+
     revenueLedger:
       "收入与订单账本",
     revenueLedgerDetail:
@@ -738,6 +751,11 @@ const copy: Record<
       "Content Factory プロジェクト一覧",
     contentFactoryProjectsDetail:
       "顧客セッションで作成された全プロジェクトを表示（Founder 読み取り専用）",
+
+    openContentFactory:
+      "Content Factory を開く",
+    openContentFactoryDetail:
+      "Content Factory ワークスペースで AI コンテンツを作成・制作",
 
     revenueLedger:
       "Founder 収益台帳",
@@ -1773,6 +1791,17 @@ export default function FounderPage() {
             }
             detail={
               t.autonomousDevelopmentDetail
+            }
+          />
+
+          <ActionLink
+            href="/content-factory"
+            icon="🎥"
+            title={
+              t.openContentFactory
+            }
+            detail={
+              t.openContentFactoryDetail
             }
           />
 

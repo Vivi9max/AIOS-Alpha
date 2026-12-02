@@ -34,6 +34,14 @@ const copy = {
       "CN",
     cnAction:
       "Open AIOS CN",
+    contentFactoryTitle:
+      "AI Content Factory",
+    contentFactoryDescription:
+      "Turn a brief into structured content plans, scripts and production-ready assets.",
+    contentFactoryTag:
+      "FACTORY",
+    contentFactoryAction:
+      "Open Content Factory",
     capabilityTitle:
       "One system, two operating paths",
     capabilityDescription:
@@ -76,6 +84,14 @@ const copy = {
       "CN",
     cnAction:
       "进入 AIOS CN",
+    contentFactoryTitle:
+      "AI 内容工厂",
+    contentFactoryDescription:
+      "将需求转化为结构化的内容方案、脚本与可交付的创作素材。",
+    contentFactoryTag:
+      "FACTORY",
+    contentFactoryAction:
+      "进入内容工厂",
     capabilityTitle:
       "一个系统，两条运行路径",
     capabilityDescription:
@@ -119,6 +135,14 @@ const copy = {
       "CN",
     cnAction:
       "AIOS CN へ",
+    contentFactoryTitle:
+      "AI コンテンツファクトリー",
+    contentFactoryDescription:
+      "ブリーフを構造化されたコンテンツ計画、スクリプト、制作可能な素材に変換します。",
+    contentFactoryTag:
+      "FACTORY",
+    contentFactoryAction:
+      "コンテンツファクトリーへ",
     capabilityTitle:
       "一つのシステム、二つの Runtime パス",
     capabilityDescription:
@@ -264,6 +288,23 @@ export default function Home() {
                 currentCopy.cnAction
               }
               variant="cn"
+            />
+
+            <ProductCard
+              href="/content-factory"
+              tag={
+                currentCopy.contentFactoryTag
+              }
+              title={
+                currentCopy.contentFactoryTitle
+              }
+              description={
+                currentCopy.contentFactoryDescription
+              }
+              action={
+                currentCopy.contentFactoryAction
+              }
+              variant="factory"
             />
           </div>
         </section>
@@ -557,6 +598,11 @@ export default function Home() {
             rgba(185, 28, 28, 0.07);
         }
 
+        .aios-product-card.factory::after {
+          background:
+            rgba(13, 148, 136, 0.07);
+        }
+
         .aios-product-card:hover {
           transform:
             translateY(-3px);
@@ -587,6 +633,12 @@ export default function Home() {
           .aios-product-card-tag {
           background: #fef2f2;
           color: #b91c1c;
+        }
+
+        .aios-product-card.factory
+          .aios-product-card-tag {
+          background: #ecfeff;
+          color: #0f766e;
         }
 
         .aios-product-card h3 {
@@ -626,6 +678,11 @@ export default function Home() {
         .aios-product-card.cn
           .aios-product-card-action {
           background: #991b1b;
+        }
+
+        .aios-product-card.factory
+          .aios-product-card-action {
+          background: #0f766e;
         }
 
         .aios-landing-principle {
@@ -752,7 +809,7 @@ function ProductCard({
   title: string;
   description: string;
   action: string;
-  variant: "global" | "cn";
+  variant: "global" | "cn" | "factory";
 }) {
   return (
     <Link
