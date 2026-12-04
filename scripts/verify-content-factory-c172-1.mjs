@@ -495,7 +495,7 @@ check(
 
 check(
   "media-route-session-cookie-value",
-  /setMediaSessionCookie\(\s*response\s*,\s*mediaSession\.cookieValue\s*\)/.test(
+  /setMediaSessionCookie\(\s*response\s*,\s*mediaSession\.cookieValue\s*,?\s*\)/.test(
     mediaRoute,
   ),
   "The signed media session cookie uses mediaSession.cookieValue.",
