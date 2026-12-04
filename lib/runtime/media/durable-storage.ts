@@ -11,7 +11,7 @@ const ASSET_KEY_PREFIX = "aios:media:asset:";
 const MAX_ASSET_BYTES = 250 * 1024 * 1024;
 
 interface MediaSession {
-  userId: string;
+  principal: string;
   expiresAt: number;
   cookieValue: string;
 }
@@ -65,28 +65,40 @@ function safeUserId(value: string): string {
     .slice(0, 80);
 }
 
-/**
- * Create a short-lived signed media session bound to the existing AIOS
- * anonymous identity. The route must set cookieValue as HttpOnly.
- */
-export function createMediaSession(userId: string): MediaSession {
-  const normalizedUserId = safeUserId(userId);
-  if (!normalizedUserId) {
-    throw new Error("A valid AIOS user identity is required.");
-  }
+function safePrincipal(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 80);
+}
 
+/**
+ * Generate a cryptographically random media principal.
+ * This value is never derived from AIOS identity, cookies, headers, or body.
+ */
+export function createMediaPrincipal(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
+/**
+ * Create a short-lived signed media session bound to a cryptographically
+ * random media principal. The route must set cookieValue as HttpOnly.
+ */
+export function createMediaSession(): MediaSession {
+  const principal = createMediaPrincipal();
   const expiresAt =
     Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
 
   const payload = Buffer.from(
     JSON.stringify({
-      userId: normalizedUserId,
+      principal,
       expiresAt,
     }),
   ).toString("base64url");
 
   return {
-    userId: normalizedUserId,
+    principal,
     expiresAt,
     cookieValue: `${payload}.${sign(payload)}`,
   };
@@ -98,7 +110,7 @@ export function createMediaSession(userId: string): MediaSession {
  */
 export async function resolveMediaSession(
   token: string,
-): Promise<{ userId: string; expiresAt: number } | null> {
+): Promise<{ principal: string; expiresAt: number } | null> {
   if (typeof token !== "string" || token.length > 2048) {
     return null;
   }
@@ -121,10 +133,10 @@ export async function resolveMediaSession(
 
     const decoded = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
-    ) as { userId?: unknown; expiresAt?: unknown };
+    ) as { principal?: unknown; expiresAt?: unknown };
 
     if (
-      typeof decoded.userId !== "string" ||
+      typeof decoded.principal !== "string" ||
       typeof decoded.expiresAt !== "number" ||
       !Number.isSafeInteger(decoded.expiresAt) ||
       decoded.expiresAt <= Math.floor(Date.now() / 1000)
@@ -132,11 +144,11 @@ export async function resolveMediaSession(
       return null;
     }
 
-    const userId = safeUserId(decoded.userId);
-    if (!userId) return null;
+    const principal = safePrincipal(decoded.principal);
+    if (!principal) return null;
 
     return {
-      userId,
+      principal,
       expiresAt: decoded.expiresAt,
     };
   } catch {
@@ -536,7 +548,7 @@ function createAssetId(): string {
 }
 
 function normalizeOwnerId(ownerUserId: string): string {
-  const owner = safeUserId(ownerUserId);
+  const owner = safePrincipal(ownerUserId);
   if (!owner) {
     throw new Error("A valid asset owner identity is required.");
   }
@@ -661,7 +673,7 @@ async function getOwnedAsset(
 ): Promise<DurableMediaAssetRecord | null> {
   if (!/^[a-f0-9]{32}$/.test(assetId)) return null;
 
-  const owner = safeUserId(ownerUserId);
+  const owner = safePrincipal(ownerUserId);
   if (!owner) return null;
 
   const record = await storage.get<DurableMediaAssetRecord>(
