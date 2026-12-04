@@ -74,6 +74,12 @@ import {
   deleteMediaAsset,
 } from "@/lib/runtime/media/durable-storage";
 
+interface ResolvedMediaPrincipal {
+  principal: string;
+  cookieValue?: string;
+  expiresAt: number;
+}
+
 export const dynamic =
   "force-dynamic";
 
@@ -197,23 +203,13 @@ function applyIdentityCookie(
   return response;
 }
 
-function normalizeSessionOwner(userId: string): string {
-  return userId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "")
-    .slice(0, 80);
-}
-
-function applyMediaSessionCookie(
+function setMediaSessionCookie(
   response: NextResponse,
-  userId: string,
+  cookieValue: string,
 ): NextResponse {
-  const session = createMediaSession(userId);
-
   response.cookies.set(
     MEDIA_SESSION_COOKIE_NAME,
-    session.cookieValue,
+    cookieValue,
     {
       httpOnly: true,
       sameSite: "lax",
@@ -226,21 +222,56 @@ function applyMediaSessionCookie(
   return response;
 }
 
-async function hasAuthorizedMediaSession(
+async function readMediaSessionToken(
   request: NextRequest,
-  userId: string,
-): Promise<boolean> {
+): Promise<string | null> {
   const token =
     request.cookies.get(MEDIA_SESSION_COOKIE_NAME)?.value;
 
-  if (!token) return false;
+  return token && token.trim() ? token : null;
+}
 
-  const session = await resolveMediaSession(token);
+async function requireMediaPrincipal(
+  request: NextRequest,
+): Promise<ResolvedMediaPrincipal | null> {
+  const token =
+    await readMediaSessionToken(request);
 
-  return Boolean(
-    session &&
-    session.userId === normalizeSessionOwner(userId),
-  );
+  if (!token) {
+    return null;
+  }
+
+  const session =
+    await resolveMediaSession(token);
+
+  if (!session) {
+    return null;
+  }
+
+  return {
+    principal: session.principal,
+    expiresAt: session.expiresAt,
+  };
+}
+
+async function resolveOrCreateMediaPrincipal(
+  request: NextRequest,
+): Promise<ResolvedMediaPrincipal> {
+  const existing =
+    await requireMediaPrincipal(request);
+
+  if (existing) {
+    return existing;
+  }
+
+  const session =
+    createMediaSession();
+
+  return {
+    principal: session.principal,
+    cookieValue: session.cookieValue,
+    expiresAt: session.expiresAt,
+  };
 }
 
 function publicMediaAsset(
@@ -265,7 +296,7 @@ function publicMediaAsset(
 }
 
 async function persistMediaAssets(
-  userId: string,
+  mediaPrincipal: string,
   assets: MediaAsset[],
   projectId: string,
 ): Promise<{
@@ -292,7 +323,7 @@ async function persistMediaAssets(
           : undefined;
 
       const result = await persistMediaAsset({
-        ownerUserId: userId,
+        ownerUserId: mediaPrincipal,
         localPath: asset.storageKey,
         type: asset.type,
         sceneId,
@@ -321,7 +352,7 @@ async function persistMediaAssets(
       createdAssetIds.map(async (assetId) => {
         try {
           await deleteMediaAsset({
-            ownerUserId: userId,
+            ownerUserId: mediaPrincipal,
             assetId,
           });
         } catch {
@@ -892,6 +923,7 @@ function resolveMediaRouterModel(
  */
 async function executeComposerFallback(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
   route: ReturnType<
@@ -906,6 +938,7 @@ async function executeComposerFallback(
         operation:
           "render",
       },
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -944,6 +977,7 @@ async function executeComposerFallback(
 
 async function executeDirectVideoCreate(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ) {
@@ -1067,6 +1101,7 @@ async function executeDirectVideoCreate(
 
     return executeComposerFallback(
       body,
+      mediaPrincipal,
       userId,
       locale,
       route,
@@ -1319,6 +1354,7 @@ async function executeDirectVideoStatus(
 
 async function executeComposerPipeline(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ): Promise<Record<string, unknown>> {
@@ -1333,6 +1369,7 @@ async function executeComposerPipeline(
   ) {
     return executeDirectVideoCreate(
       body,
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -1855,6 +1892,7 @@ async function executeComposerPipeline(
 
 async function executeMediaRequest(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ): Promise<Record<string, unknown>> {
@@ -1869,6 +1907,7 @@ async function executeMediaRequest(
   ) {
     return executeDirectVideoCreate(
       body,
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -1885,6 +1924,7 @@ async function executeMediaRequest(
 
   return executeComposerPipeline(
     body,
+    mediaPrincipal,
     userId,
     locale,
   );
@@ -1904,18 +1944,15 @@ export async function GET(
     );
 
   if (assetId) {
-    const authorized =
-      await hasAuthorizedMediaSession(
-        request,
-        identity.userId,
-      );
+    const mediaSession =
+      await requireMediaPrincipal(request);
 
-    if (!authorized) {
+    if (!mediaSession) {
       return jsonResponse(
         {
           success: false,
           code: "MEDIA_SESSION_UNAUTHORIZED",
-          content: "A valid media session for this AIOS identity is required.",
+          content: "A valid signed media session is required.",
         },
         401,
       );
@@ -1923,7 +1960,7 @@ export async function GET(
 
     const asset =
       await retrieveMediaAsset({
-        ownerUserId: identity.userId,
+        ownerUserId: mediaSession.principal,
         assetId,
       });
 
@@ -1968,23 +2005,20 @@ export async function GET(
       "provider",
     ) || "google";
 
-  if (videoId) {
-    const authorized =
-      await hasAuthorizedMediaSession(
-        request,
-        identity.userId,
-      );
+  const videoMediaSession =
+    videoId
+      ? await requireMediaPrincipal(request)
+      : null;
 
-    if (!authorized) {
-      return jsonResponse(
-        {
-          success: false,
-          code: "MEDIA_SESSION_UNAUTHORIZED",
-          content: "A valid media session for this AIOS identity is required.",
-        },
-        401,
-      );
-    }
+  if (videoId && !videoMediaSession) {
+    return jsonResponse(
+      {
+        success: false,
+        code: "MEDIA_SESSION_UNAUTHORIZED",
+        content: "A valid signed media session is required.",
+      },
+      401,
+    );
   }
 
   if (
