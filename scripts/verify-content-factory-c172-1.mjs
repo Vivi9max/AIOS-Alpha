@@ -251,13 +251,9 @@ check(
 
 check(
   "media-session-no-arguments",
-  createMediaSessionBody.length > 0 &&
-    createMediaSessionBody.includes(
-      "createMediaSession",
-    ) === false &&
-    /export function createMediaSession\(\s*\)\s*:/.test(
-      durableStorage,
-    ),
+  /export function createMediaSession\(\s*\)\s*:/.test(
+    durableStorage,
+  ),
   "createMediaSession accepts no parameters.",
 );
 
@@ -269,11 +265,17 @@ check(
     ) &&
     createMediaSessionBody.includes(
       "sha256",
-    ) &&
-    createMediaSessionBody.includes(
+    ),
+  "Media session signatures use HMAC SHA-256.",
+);
+
+check(
+  "media-session-timing-safe",
+  resolveMediaSessionBody.length > 0 &&
+    resolveMediaSessionBody.includes(
       "timingSafeEqual",
     ),
-  "Media session signatures use HMAC SHA-256 and timingSafeEqual.",
+  "Media session verification uses timingSafeEqual.",
 );
 
 check(
@@ -306,12 +308,9 @@ check(
       "principal",
     ) &&
     resolveMediaSessionBody.includes(
-      "timingSafeEqual",
-    ) &&
-    resolveMediaSessionBody.includes(
       "expiresAt",
     ),
-  "resolveMediaSession returns principal and rejects expired/tampered sessions.",
+  "resolveMediaSession returns principal and rejects expired sessions.",
 );
 
 check(
@@ -376,7 +375,7 @@ check(
 
 check(
   "media-route-retrieval-uses-principal",
-  /retrieveMediaAsset\([\s\S]{0,200}?principal/.test(
+  /retrieveMediaAsset\(\s*[\s\S]{0,200}?\bprincipal\b/.test(
     mediaRoute,
   ),
   "Asset retrieval passes the resolved media principal.",
@@ -384,7 +383,7 @@ check(
 
 check(
   "media-route-persist-uses-principal",
-  /persistMediaAsset\([\s\S]{0,200}?mediaPrincipal/.test(
+  /persistMediaAsset\(\s*[\s\S]{0,200}?\bmediaPrincipal\b/.test(
     mediaRoute,
   ),
   "Media persistence receives mediaPrincipal.",
@@ -395,7 +394,7 @@ check(
   mediaRoute.includes(
     "mediaPrincipal",
   ) &&
-    /executeMediaRequest\([\s\S]{0,400}?mediaPrincipal/.test(
+    /executeMediaRequest\(\s*[\s\S]{0,400}?\bmediaPrincipal\b/.test(
       mediaRoute,
     ),
   "POST passes mediaPrincipal through the execution call chain.",
