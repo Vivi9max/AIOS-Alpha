@@ -4,27 +4,16 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 
 import { storage } from "@/lib/server-storage";
-import type { MediaAsset } from "./types";
 
-const SESSION_COOKIE = "aios_media_session";
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+const SESSION_COOKIE = "aios-media-session";
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 const ASSET_KEY_PREFIX = "aios:media:asset:";
+const MAX_ASSET_BYTES = 250 * 1024 * 1024;
 
 interface MediaSession {
-  sessionId: string;
+  userId: string;
+  expiresAt: number;
   cookieValue: string;
-  isNew: boolean;
-}
-
-export interface DurableMediaAssetRecord {
-  id: string;
-  ownerSessionId: string;
-  projectId: string;
-  objectKey: string;
-  mimeType: string;
-  sizeBytes: number;
-  createdAt: number;
-  title?: string;
 }
 
 interface R2Configuration {
@@ -32,6 +21,18 @@ interface R2Configuration {
   bucket: string;
   accessKeyId: string;
   secretAccessKey: string;
+}
+
+export interface DurableMediaAssetRecord {
+  id: string;
+  ownerUserId: string;
+  objectKey: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
 }
 
 function getSessionSecret(): string {
@@ -49,87 +50,112 @@ function getSessionSecret(): string {
   return secret;
 }
 
-function signSessionPayload(payload: string): string {
+function sign(value: string): string {
   return crypto
     .createHmac("sha256", getSessionSecret())
-    .update(payload)
+    .update(value)
     .digest("base64url");
 }
 
-function verifySessionCookie(value: string | undefined): string | null {
-  if (!value) return null;
-
-  const parts = value.split(".");
-  if (parts.length !== 3) return null;
-
-  const [sessionId, expiresText, signature] = parts;
-  if (!/^[a-f0-9-]{36}$/i.test(sessionId)) return null;
-
-  const expiresAt = Number(expiresText);
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.floor(Date.now() / 1000)) {
-    return null;
-  }
-
-  try {
-    const payload = `${sessionId}.${expiresText}`;
-    const expected = Buffer.from(signSessionPayload(payload));
-    const actual = Buffer.from(signature);
-    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-      return null;
-    }
-    return sessionId;
-  } catch {
-    return null;
-  }
+function safeUserId(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 80);
 }
 
-export function getMediaSession(request: Request): string | null {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookie = cookieHeader
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
-
-  if (!cookie) return null;
-  try {
-    const value = decodeURIComponent(cookie.slice(SESSION_COOKIE.length + 1));
-    return verifySessionCookie(value);
-  } catch {
-    return null;
-  }
-}
-
-export function createMediaSession(request: Request): MediaSession {
-  const existing = getMediaSession(request);
-  if (existing) {
-    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
-    const payload = `${existing}.${expiresAt}`;
-    return {
-      sessionId: existing,
-      cookieValue: `${payload}.${signSessionPayload(payload)}`,
-      isNew: false,
-    };
+/**
+ * Create a short-lived signed media session bound to the existing AIOS
+ * anonymous identity. The route must set cookieValue as HttpOnly.
+ */
+export function createMediaSession(userId: string): MediaSession {
+  const normalizedUserId = safeUserId(userId);
+  if (!normalizedUserId) {
+    throw new Error("A valid AIOS user identity is required.");
   }
 
-  const sessionId = crypto.randomUUID();
-  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
-  const payload = `${sessionId}.${expiresAt}`;
+  const expiresAt =
+    Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
+
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId: normalizedUserId,
+      expiresAt,
+    }),
+  ).toString("base64url");
 
   return {
-    sessionId,
-    cookieValue: `${payload}.${signSessionPayload(payload)}`,
-    isNew: true,
+    userId: normalizedUserId,
+    expiresAt,
+    cookieValue: `${payload}.${sign(payload)}`,
   };
+}
+
+/**
+ * Resolve a signed token issued by createMediaSession.
+ * Returns null for malformed, expired, or tampered tokens.
+ */
+export async function resolveMediaSession(
+  token: string,
+): Promise<{ userId: string; expiresAt: number } | null> {
+  if (typeof token !== "string" || token.length > 2048) {
+    return null;
+  }
+
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+
+  const [payload, signature] = parts;
+
+  try {
+    const expected = Buffer.from(sign(payload));
+    const actual = Buffer.from(signature);
+
+    if (
+      expected.length !== actual.length ||
+      !crypto.timingSafeEqual(expected, actual)
+    ) {
+      return null;
+    }
+
+    const decoded = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    ) as { userId?: unknown; expiresAt?: unknown };
+
+    if (
+      typeof decoded.userId !== "string" ||
+      typeof decoded.expiresAt !== "number" ||
+      !Number.isSafeInteger(decoded.expiresAt) ||
+      decoded.expiresAt <= Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+
+    const userId = safeUserId(decoded.userId);
+    if (!userId) return null;
+
+    return {
+      userId,
+      expiresAt: decoded.expiresAt,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export const MEDIA_SESSION_COOKIE_NAME = SESSION_COOKIE;
 export const MEDIA_SESSION_COOKIE_MAX_AGE = SESSION_MAX_AGE_SECONDS;
 
 function getR2Configuration(): R2Configuration | null {
-  const endpointValue = process.env.AIOS_MEDIA_STORAGE_ENDPOINT?.trim();
-  const bucket = process.env.AIOS_MEDIA_STORAGE_BUCKET?.trim();
-  const accessKeyId = process.env.AIOS_MEDIA_STORAGE_ACCESS_KEY_ID?.trim();
-  const secretAccessKey = process.env.AIOS_MEDIA_STORAGE_SECRET_ACCESS_KEY?.trim();
+  const endpointValue =
+    process.env.AIOS_MEDIA_STORAGE_ENDPOINT?.trim();
+  const bucket =
+    process.env.AIOS_MEDIA_STORAGE_BUCKET?.trim();
+  const accessKeyId =
+    process.env.AIOS_MEDIA_STORAGE_ACCESS_KEY_ID?.trim();
+  const secretAccessKey =
+    process.env.AIOS_MEDIA_STORAGE_SECRET_ACCESS_KEY?.trim();
 
   if (!endpointValue || !bucket || !accessKeyId || !secretAccessKey) {
     return null;
@@ -138,7 +164,13 @@ function getR2Configuration(): R2Configuration | null {
   try {
     const endpoint = new URL(endpointValue);
     if (endpoint.protocol !== "https:") return null;
-    return { endpoint, bucket, accessKeyId, secretAccessKey };
+
+    return {
+      endpoint,
+      bucket,
+      accessKeyId,
+      secretAccessKey,
+    };
   } catch {
     return null;
   }
@@ -164,7 +196,8 @@ export function getDurableMediaStorageStatus(): {
     return {
       configured: false,
       metadataStoreReady: false,
-      reason: "Redis is required for durable media asset metadata; memory storage is not durable.",
+      reason:
+        "Redis is required for durable media metadata; memory storage is not durable.",
     };
   }
 
@@ -174,24 +207,46 @@ export function getDurableMediaStorageStatus(): {
     return {
       configured: false,
       metadataStoreReady,
-      reason: error instanceof Error ? error.message : "Media session signing secret is missing.",
+      reason:
+        error instanceof Error
+          ? error.message
+          : "Media session signing secret is missing.",
     };
   }
 
-  return { configured: true, metadataStoreReady: true };
+  return {
+    configured: true,
+    metadataStoreReady: true,
+  };
+}
+
+export function isDurableStorageConfigured(): boolean {
+  return getDurableMediaStorageStatus().configured;
+}
+
+export function isRedisConfigured(): boolean {
+  return storage.mode === "redis";
 }
 
 function sha256(value: Buffer | string): string {
-  return crypto.createHash("sha256").update(value).digest("hex");
+  return crypto
+    .createHash("sha256")
+    .update(value)
+    .digest("hex");
 }
 
 function hmac(key: Buffer | string, value: string): Buffer {
-  return crypto.createHmac("sha256", key).update(value).digest();
+  return crypto
+    .createHmac("sha256", key)
+    .update(value)
+    .digest();
 }
 
 function encodePathSegment(value: string): string {
-  return encodeURIComponent(value).replace(/[!'()*]/g, (character) =>
-    `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (character) =>
+      `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 }
 
@@ -202,15 +257,25 @@ function signR2Request(
   contentType?: string,
 ): { url: URL; headers: Headers } {
   const config = getR2Configuration();
-  if (!config) throw new Error("Durable media storage is not configured.");
+  if (!config) {
+    throw new Error("Durable media storage is not configured.");
+  }
 
   const date = new Date();
-  const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const amzDate = date
+    .toISOString()
+    .replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
   const host = config.endpoint.host;
   const basePath = config.endpoint.pathname.replace(/\/$/, "");
-  const encodedKey = objectKey.split("/").map(encodePathSegment).join("/");
-  const canonicalUri = `${basePath}/${encodePathSegment(config.bucket)}/${encodedKey}`.replace(/\/{2,}/g, "/");
+  const encodedKey = objectKey
+    .split("/")
+    .map(encodePathSegment)
+    .join("/");
+  const canonicalUri =
+    `${basePath}/${encodePathSegment(config.bucket)}/${encodedKey}`
+      .replace(/\/{2,}/g, "/");
+
   const url = new URL(config.endpoint.origin);
   url.pathname = canonicalUri;
 
@@ -222,9 +287,11 @@ function signR2Request(
   const signedHeaderNames = contentType
     ? "content-type;host;x-amz-content-sha256;x-amz-date"
     : "host;x-amz-content-sha256;x-amz-date";
+
   const canonicalHeaders = contentType
     ? `content-type:${contentType.trim()}\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`
     : `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+
   const canonicalRequest = [
     method,
     canonicalUri,
@@ -233,6 +300,7 @@ function signR2Request(
     signedHeaderNames,
     payloadHash,
   ].join("\n");
+
   const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
   const stringToSign = [
     "AWS4-HMAC-SHA256",
@@ -240,20 +308,65 @@ function signR2Request(
     credentialScope,
     sha256(Buffer.from(canonicalRequest)),
   ].join("\n");
-  const dateKey = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
+
+  const dateKey = hmac(
+    `AWS4${config.secretAccessKey}`,
+    dateStamp,
+  );
   const regionKey = hmac(dateKey, "auto");
   const serviceKey = hmac(regionKey, "s3");
   const signingKey = hmac(serviceKey, "aws4_request");
-  const signature = crypto.createHmac("sha256", signingKey).update(stringToSign).digest("hex");
-  const authorization = `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaderNames}, Signature=${signature}`;
-  headers.set("authorization", authorization);
+  const signature = crypto
+    .createHmac("sha256", signingKey)
+    .update(stringToSign)
+    .digest("hex");
+
+  headers.set(
+    "authorization",
+    `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaderNames}, Signature=${signature}`,
+  );
 
   return { url, headers };
 }
 
-async function putObject(objectKey: string, body: Buffer, mimeType: string): Promise<void> {
-  const payloadHash = sha256(body);
-  const signed = signR2Request("PUT", objectKey, payloadHash, mimeType);
+export function isTrustedObjectKey(objectKey: string): boolean {
+  if (
+    typeof objectKey !== "string" ||
+    objectKey.length === 0 ||
+    objectKey.length > 512
+  ) {
+    return false;
+  }
+
+  if (
+    objectKey.startsWith("/") ||
+    objectKey.includes("\\") ||
+    objectKey.includes("..") ||
+    objectKey.includes("://") ||
+    objectKey.includes("\u0000")
+  ) {
+    return false;
+  }
+
+  return /^[a-zA-Z0-9][a-zA-Z0-9/_\-.]+$/.test(objectKey);
+}
+
+async function putObject(
+  objectKey: string,
+  body: Buffer,
+  mimeType: string,
+): Promise<void> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const signed = signR2Request(
+    "PUT",
+    objectKey,
+    sha256(body),
+    mimeType,
+  );
+
   const response = await fetch(signed.url, {
     method: "PUT",
     headers: signed.headers,
@@ -263,47 +376,25 @@ async function putObject(objectKey: string, body: Buffer, mimeType: string): Pro
 
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 300);
-    throw new Error(`R2 upload failed with HTTP ${response.status}: ${detail}`);
+    throw new Error(
+      `R2 upload failed with HTTP ${response.status}: ${detail}`,
+    );
   }
 }
 
-export async function verifyDurableMediaStorage(): Promise<{
-  success: boolean;
-  reason?: string;
-}> {
-  const status = getDurableMediaStorageStatus();
-  if (!status.configured) {
-    return { success: false, reason: status.reason };
+export async function readDurableMediaObject(
+  objectKey: string,
+): Promise<{ body: ArrayBuffer; contentType: string | null }> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
   }
 
-  const redisHealth = await storage.health();
-  if (!redisHealth.success) {
-    return { success: false, reason: "Redis metadata storage health check failed." };
-  }
+  const signed = signR2Request(
+    "GET",
+    objectKey,
+    sha256(""),
+  );
 
-  const probeKey = `health-check/${crypto.randomUUID()}`;
-  try {
-    await putObject(probeKey, Buffer.from("aios-media-storage-check"), "text/plain");
-    await deleteDurableMediaObject(probeKey);
-    return { success: true };
-  } catch (error) {
-    try {
-      await deleteDurableMediaObject(probeKey);
-    } catch {
-      // Best-effort cleanup of the isolated probe object.
-    }
-    return {
-      success: false,
-      reason: error instanceof Error ? error.message : "R2 storage verification failed.",
-    };
-  }
-}
-
-export async function readDurableMediaObject(objectKey: string): Promise<{
-  body: ArrayBuffer;
-  contentType: string | null;
-}> {
-  const signed = signR2Request("GET", objectKey, sha256(""));
   const response = await fetch(signed.url, {
     method: "GET",
     headers: signed.headers,
@@ -311,7 +402,9 @@ export async function readDurableMediaObject(objectKey: string): Promise<{
   });
 
   if (!response.ok) {
-    throw new Error(`R2 asset retrieval failed with HTTP ${response.status}.`);
+    throw new Error(
+      `R2 asset retrieval failed with HTTP ${response.status}.`,
+    );
   }
 
   return {
@@ -320,8 +413,19 @@ export async function readDurableMediaObject(objectKey: string): Promise<{
   };
 }
 
-export async function deleteDurableMediaObject(objectKey: string): Promise<void> {
-  const signed = signR2Request("DELETE", objectKey, sha256(""));
+export async function deleteDurableMediaObject(
+  objectKey: string,
+): Promise<void> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const signed = signR2Request(
+    "DELETE",
+    objectKey,
+    sha256(""),
+  );
+
   const response = await fetch(signed.url, {
     method: "DELETE",
     headers: signed.headers,
@@ -329,100 +433,333 @@ export async function deleteDurableMediaObject(objectKey: string): Promise<void>
   });
 
   if (!response.ok && response.status !== 404) {
-    throw new Error(`R2 asset deletion failed with HTTP ${response.status}.`);
+    throw new Error(
+      `R2 asset deletion failed with HTTP ${response.status}.`,
+    );
   }
+}
+
+export async function verifyDurableMediaStorage(): Promise<{
+  success: boolean;
+  reason?: string;
+}> {
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    return {
+      success: false,
+      reason: status.reason,
+    };
+  }
+
+  const redisHealth = await storage.health();
+  if (!redisHealth.success) {
+    return {
+      success: false,
+      reason: "Redis metadata storage health check failed.",
+    };
+  }
+
+  const probeKey = `health-check/${crypto.randomUUID()}`;
+
+  try {
+    await putObject(
+      probeKey,
+      Buffer.from("aios-media-storage-check"),
+      "text/plain",
+    );
+    await deleteDurableMediaObject(probeKey);
+    return { success: true };
+  } catch (error) {
+    try {
+      await deleteDurableMediaObject(probeKey);
+    } catch {
+      // Best-effort cleanup of the isolated health-check object.
+    }
+
+    return {
+      success: false,
+      reason:
+        error instanceof Error
+          ? error.message
+          : "R2 storage verification failed.",
+    };
+  }
+}
+
+export async function verifyDurableStorageConnectivity(): Promise<{
+  success: boolean;
+  reason?: string;
+  error?: string;
+}> {
+  const result = await verifyDurableMediaStorage();
+
+  return {
+    ...result,
+    error: result.reason,
+  };
 }
 
 function metadataKey(assetId: string): string {
   return `${ASSET_KEY_PREFIX}${assetId}`;
 }
 
-function resolveMimeType(asset: MediaAsset): string {
-  if (asset.mimeType) return asset.mimeType;
-  if (asset.type === "image") return "image/png";
-  if (asset.type === "voice" || asset.type === "audio" || asset.type === "music") return "audio/mpeg";
-  if (asset.type === "video" || asset.type === "render") return "video/mp4";
+function resolveMimeType(type: string, localPath: string): string {
+  const extension = localPath
+    .split(".")
+    .pop()
+    ?.toLowerCase();
+
+  if (type === "image") {
+    if (extension === "jpg" || extension === "jpeg") {
+      return "image/jpeg";
+    }
+    if (extension === "webp") return "image/webp";
+    return "image/png";
+  }
+
+  if (type === "voice" || type === "audio" || type === "music") {
+    if (extension === "wav") return "audio/wav";
+    if (extension === "webm") return "audio/webm";
+    return "audio/mpeg";
+  }
+
+  if (type === "scene-video" || type === "video" || type === "render") {
+    return "video/mp4";
+  }
+
   return "application/octet-stream";
 }
 
-export async function persistMediaAssets(
-  assets: MediaAsset[],
-  ownerSessionId: string,
-  projectId: string,
-): Promise<MediaAsset[]> {
+function createAssetId(): string {
+  return crypto.randomUUID().replace(/-/g, "");
+}
+
+function normalizeOwnerId(ownerUserId: string): string {
+  const owner = safeUserId(ownerUserId);
+  if (!owner) {
+    throw new Error("A valid asset owner identity is required.");
+  }
+  return owner;
+}
+
+export async function persistMediaAsset(input: {
+  ownerUserId: string;
+  localPath: string;
+  type: string;
+  sceneId?: string;
+  projectId?: string;
+}): Promise<{
+  success: boolean;
+  assetId?: string;
+  error?: string;
+}> {
   const status = getDurableMediaStorageStatus();
+
   if (!status.configured) {
-    throw new Error(status.reason || "Durable media storage is not configured.");
+    return {
+      success: false,
+      error: status.reason || "Durable media storage is not configured.",
+    };
   }
 
-  const persisted: MediaAsset[] = [];
-  for (const asset of assets) {
-    if (!asset.storageKey) {
-      throw new Error(`Media asset ${asset.id} has no local storage path.`);
-    }
+  const ownerUserId = normalizeOwnerId(input.ownerUserId);
+  if (
+    typeof input.localPath !== "string" ||
+    !input.localPath.trim()
+  ) {
+    return {
+      success: false,
+      error: "A local media asset path is required.",
+    };
+  }
 
-    const localPath = asset.storageKey;
-    const body = await fs.readFile(localPath);
-    const mimeType = resolveMimeType(asset);
-    const objectKey = `media/${ownerSessionId}/${projectId}/${asset.id}`;
+  let body: Buffer;
+  try {
+    body = await fs.readFile(input.localPath);
+  } catch (error) {
+    return {
+      success: false,
+      error:
+        error instanceof Error
+          ? `Unable to read generated media file: ${error.message}`
+          : "Unable to read generated media file.",
+    };
+  }
+
+  if (body.byteLength === 0) {
+    return {
+      success: false,
+      error: "Generated media file is empty.",
+    };
+  }
+
+  if (body.byteLength > MAX_ASSET_BYTES) {
+    return {
+      success: false,
+      error: `Media asset exceeds the ${MAX_ASSET_BYTES} byte upload limit.`,
+    };
+  }
+
+  const assetId = createAssetId();
+  const projectId = (input.projectId || input.sceneId || "default")
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 100) || "default";
+
+  const objectKey =
+    `media/${ownerUserId}/${projectId}/${assetId}`;
+
+  const mimeType = resolveMimeType(
+    input.type,
+    input.localPath,
+  );
+
+  try {
     await putObject(objectKey, body, mimeType);
 
     const record: DurableMediaAssetRecord = {
-      id: asset.id,
-      ownerSessionId,
-      projectId,
+      id: assetId,
+      ownerUserId,
       objectKey,
       mimeType,
       sizeBytes: body.byteLength,
+      type: input.type,
+      sceneId: input.sceneId,
+      projectId,
       createdAt: Date.now(),
-      title: asset.title,
     };
 
     try {
-      await storage.set(metadataKey(asset.id), record);
+      await storage.set(metadataKey(assetId), record);
     } catch (error) {
       try {
         await deleteDurableMediaObject(objectKey);
       } catch {
-        // Best-effort cleanup if metadata persistence fails.
+        // Best-effort cleanup if metadata commit fails.
       }
       throw error;
     }
 
-    persisted.push({
-      ...asset,
-      url: `/api/media?assetId=${encodeURIComponent(asset.id)}`,
-      storageKey: undefined,
-      mimeType,
-      fileSizeBytes: body.byteLength,
-      metadata: {
-        ...asset.metadata,
-        durable: true,
-        assetId: asset.id,
-      },
-    });
+    return {
+      success: true,
+      assetId,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to persist media asset.",
+    };
   }
-
-  return persisted;
 }
 
-export async function getOwnedMediaAsset(
+async function getOwnedAsset(
+  ownerUserId: string,
   assetId: string,
-  ownerSessionId: string,
 ): Promise<DurableMediaAssetRecord | null> {
-  if (!/^[a-zA-Z0-9_-]{1,180}$/.test(assetId)) return null;
-  const record = await storage.get<DurableMediaAssetRecord>(metadataKey(assetId));
-  if (!record || record.ownerSessionId !== ownerSessionId) return null;
+  if (!/^[a-f0-9]{32}$/.test(assetId)) return null;
+
+  const owner = safeUserId(ownerUserId);
+  if (!owner) return null;
+
+  const record = await storage.get<DurableMediaAssetRecord>(
+    metadataKey(assetId),
+  );
+
+  if (
+    !record ||
+    record.ownerUserId !== owner ||
+    !isTrustedObjectKey(record.objectKey)
+  ) {
+    return null;
+  }
+
   return record;
 }
 
-export async function deleteOwnedMediaAsset(
-  assetId: string,
-  ownerSessionId: string,
-): Promise<boolean> {
-  const record = await getOwnedMediaAsset(assetId, ownerSessionId);
-  if (!record) return false;
-  await deleteDurableMediaObject(record.objectKey);
-  await storage.delete(metadataKey(assetId));
-  return true;
+export async function retrieveMediaAsset(input: {
+  ownerUserId: string;
+  assetId: string;
+}): Promise<{
+  success: boolean;
+  body?: ArrayBuffer;
+  contentType?: string;
+  type?: string;
+  size?: number;
+  code?: string;
+  error?: string;
+}> {
+  const record = await getOwnedAsset(
+    input.ownerUserId,
+    input.assetId,
+  );
+
+  if (!record) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_NOT_FOUND",
+      error: "Media asset was not found for this user.",
+    };
+  }
+
+  try {
+    const object = await readDurableMediaObject(record.objectKey);
+
+    return {
+      success: true,
+      body: object.body,
+      contentType: object.contentType || record.mimeType,
+      type: record.type,
+      size: record.sizeBytes,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_RETRIEVE_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to retrieve media asset.",
+    };
+  }
+}
+
+export async function deleteMediaAsset(input: {
+  ownerUserId: string;
+  assetId: string;
+}): Promise<{
+  success: boolean;
+  code?: string;
+  error?: string;
+}> {
+  const record = await getOwnedAsset(
+    input.ownerUserId,
+    input.assetId,
+  );
+
+  if (!record) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_NOT_FOUND",
+      error: "Media asset was not found for this user.",
+    };
+  }
+
+  try {
+    await deleteDurableMediaObject(record.objectKey);
+    await storage.delete(metadataKey(input.assetId));
+
+    return { success: true };
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_DELETE_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to delete media asset.",
+    };
+  }
 }
