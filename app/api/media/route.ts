@@ -3,6 +3,10 @@ import {
   NextResponse,
 } from "next/server";
 
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import {
   AIOS_USER_COOKIE,
   resolveAlphaIdentity,
@@ -58,6 +62,17 @@ import type {
   MediaAsset,
   MediaCapabilityContext,
 } from "@/lib/runtime/media/types";
+
+import {
+  createMediaSession,
+  resolveMediaSession,
+  MEDIA_SESSION_COOKIE_NAME,
+  MEDIA_SESSION_COOKIE_MAX_AGE,
+  verifyDurableStorageConnectivity,
+  persistMediaAsset,
+  retrieveMediaAsset,
+  deleteMediaAsset,
+} from "@/lib/runtime/media/durable-storage";
 
 export const dynamic =
   "force-dynamic";
@@ -180,6 +195,217 @@ function applyIdentityCookie(
   );
 
   return response;
+}
+
+function normalizeSessionOwner(userId: string): string {
+  return userId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 80);
+}
+
+function applyMediaSessionCookie(
+  response: NextResponse,
+  userId: string,
+): NextResponse {
+  const session = createMediaSession(userId);
+
+  response.cookies.set(
+    MEDIA_SESSION_COOKIE_NAME,
+    session.cookieValue,
+    {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: MEDIA_SESSION_COOKIE_MAX_AGE,
+    },
+  );
+
+  return response;
+}
+
+async function hasAuthorizedMediaSession(
+  request: NextRequest,
+  userId: string,
+): Promise<boolean> {
+  const token =
+    request.cookies.get(MEDIA_SESSION_COOKIE_NAME)?.value;
+
+  if (!token) return false;
+
+  const session = await resolveMediaSession(token);
+
+  return Boolean(
+    session &&
+    session.userId === normalizeSessionOwner(userId),
+  );
+}
+
+function publicMediaAsset(
+  asset: MediaAsset,
+  assetId: string,
+): MediaAsset {
+  const url = `/api/media?assetId=${encodeURIComponent(assetId)}`;
+  const metadata = { ...(asset.metadata || {}) };
+
+  delete metadata.outputPath;
+  delete metadata.localPath;
+  delete metadata.filePath;
+
+  return {
+    ...asset,
+    id: assetId,
+    url,
+    storageKey: url,
+    metadata,
+    updatedAt: Date.now(),
+  };
+}
+
+async function persistMediaAssets(
+  userId: string,
+  assets: MediaAsset[],
+  projectId: string,
+): Promise<{
+  success: boolean;
+  assets: Map<string, MediaAsset>;
+  error?: string;
+}> {
+  const persisted = new Map<string, MediaAsset>();
+  const createdAssetIds: string[] = [];
+
+  try {
+    for (const asset of assets) {
+      if (
+        !asset ||
+        typeof asset.storageKey !== "string" ||
+        !asset.storageKey.trim()
+      ) {
+        continue;
+      }
+
+      const sceneId =
+        typeof asset.metadata?.sceneId === "string"
+          ? asset.metadata.sceneId
+          : undefined;
+
+      const result = await persistMediaAsset({
+        ownerUserId: userId,
+        localPath: asset.storageKey,
+        type: asset.type,
+        sceneId,
+        projectId,
+      });
+
+      if (!result.success || !result.assetId) {
+        throw new Error(
+          result.error || `Unable to persist media asset ${asset.id}.`,
+        );
+      }
+
+      createdAssetIds.push(result.assetId);
+      persisted.set(
+        asset.id,
+        publicMediaAsset(asset, result.assetId),
+      );
+    }
+
+    return {
+      success: true,
+      assets: persisted,
+    };
+  } catch (error) {
+    await Promise.all(
+      createdAssetIds.map(async (assetId) => {
+        try {
+          await deleteMediaAsset({
+            ownerUserId: userId,
+            assetId,
+          });
+        } catch {
+          // Best-effort cleanup must not hide the original failure.
+        }
+      }),
+    );
+
+    return {
+      success: false,
+      assets: new Map(),
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to persist generated media assets.",
+    };
+  }
+}
+
+function sanitizePersistedAssets<T>(
+  value: T,
+  persisted: Map<string, MediaAsset>,
+): T {
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      sanitizePersistedAssets(item, persisted),
+    ) as T;
+  }
+
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+
+  const record = value as Record<string, unknown>;
+
+  if (
+    typeof record.id === "string" &&
+    persisted.has(record.id) &&
+    typeof record.type === "string" &&
+    typeof record.status === "string"
+  ) {
+    return persisted.get(record.id) as T;
+  }
+
+  const sanitized: Record<string, unknown> = {};
+
+  for (const [key, item] of Object.entries(record)) {
+    if (
+      key === "outputPath" ||
+      key === "localPath" ||
+      key === "filePath"
+    ) {
+      continue;
+    }
+
+    sanitized[key] = sanitizePersistedAssets(item, persisted);
+  }
+
+  return sanitized as T;
+}
+
+function isPaidMediaOperation(operation: MediaOperation): boolean {
+  return (
+    operation === "generate" ||
+    operation === "render" ||
+    operation === "video-create"
+  );
+}
+
+function storageUnavailableResponse(
+  reason: string | undefined,
+): Record<string, unknown> {
+  return {
+    success: false,
+    code: "MEDIA_DURABLE_STORAGE_UNAVAILABLE",
+    content:
+      reason ||
+      "Durable media storage is unavailable. No paid media generation was started.",
+    storage: {
+      provider: "cloudflare-r2",
+      metadata: "upstash-redis",
+      ready: false,
+    },
+  };
 }
 
 function asString(
@@ -1322,41 +1548,43 @@ async function executeComposerPipeline(
   if (
     !generation.success
   ) {
-    return {
+    const partialPersistence =
+      await persistMediaAssets(
+        userId,
+        generation.assets,
+        initialProject.project.id,
+      );
+
+    if (!partialPersistence.success) {
+      return {
+        success: false,
+        code: "MEDIA_ASSET_PERSISTENCE_FAILED",
+        content: partialPersistence.error,
+        operation,
+        storyboard,
+        project: initialProject.project,
+        runtime: APP_CONFIG.runtimeId,
+        runtimeVersion: APP_CONFIG.version,
+        runtimeRelease: APP_CONFIG.release,
+      };
+    }
+
+    return sanitizePersistedAssets({
       success: false,
-
-      code:
-        generation.code,
-
+      code: generation.code,
       content:
-        generation.errors.join(
-          "\n",
-        ) ||
+        generation.errors.join("\n") ||
         "OpenAI media generation failed.",
-
       operation,
-
       mediaOptions,
-
       storyboard,
-
       generation,
-
-      project:
-        initialProject.project,
-
-      plan:
-        initialProject.plan,
-
-      runtime:
-        APP_CONFIG.runtimeId,
-
-      runtimeVersion:
-        APP_CONFIG.version,
-
-      runtimeRelease:
-        APP_CONFIG.release,
-    };
+      project: initialProject.project,
+      plan: initialProject.plan,
+      runtime: APP_CONFIG.runtimeId,
+      runtimeVersion: APP_CONFIG.version,
+      runtimeRelease: APP_CONFIG.release,
+    }, partialPersistence.assets);
   }
 
   const generatedVideos =
@@ -1467,88 +1695,78 @@ async function executeComposerPipeline(
       ? "ready_for_render"
       : "ready_for_generation";
 
+  const generationPersistence =
+    await persistMediaAssets(
+      userId,
+      generation.assets,
+      initialProject.project.id,
+    );
+
+  if (!generationPersistence.success) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_PERSISTENCE_FAILED",
+      content: generationPersistence.error,
+      operation,
+      mediaOptions,
+      storyboard,
+      project: initialProject.project,
+      plan: finalPlan,
+      runtime: APP_CONFIG.runtimeId,
+      runtimeVersion: APP_CONFIG.version,
+      runtimeRelease: APP_CONFIG.release,
+    };
+  }
+
   if (
     operation ===
     "generate"
   ) {
-    return {
+    return sanitizePersistedAssets({
       success:
         finalPlan.status ===
         "ready_for_render",
-
       code:
         finalPlan.status ===
         "ready_for_render"
           ? "C146_16_REAL_MEDIA_GENERATION_READY"
           : "C146_16_REAL_MEDIA_GENERATION_PARTIAL",
-
       content:
         finalPlan.status ===
         "ready_for_render"
           ? "AIOS generated the real scene videos and narration. The project is ready for final FFmpeg composition."
           : "AIOS generated media assets, but some assets are still incomplete.",
-
       operation,
-
       mediaOptions,
-
       storyboard,
-
       generation,
-
-      project:
-        initialProject.project,
-
-      plan:
-        finalPlan,
-
-      runtime:
-        APP_CONFIG.runtimeId,
-
-      runtimeVersion:
-        APP_CONFIG.version,
-
-      runtimeRelease:
-        APP_CONFIG.release,
-    };
+      project: initialProject.project,
+      plan: finalPlan,
+      runtime: APP_CONFIG.runtimeId,
+      runtimeVersion: APP_CONFIG.version,
+      runtimeRelease: APP_CONFIG.release,
+    }, generationPersistence.assets);
   }
 
   if (
     finalPlan.status !==
     "ready_for_render"
   ) {
-    return {
+    return sanitizePersistedAssets({
       success: false,
-
-      code:
-        "C146_16_RENDER_BLOCKED_INCOMPLETE_GENERATION",
-
+      code: "C146_16_RENDER_BLOCKED_INCOMPLETE_GENERATION",
       content:
         "AIOS did not render the video because the generated media assets are incomplete.",
-
       operation,
-
       mediaOptions,
-
       storyboard,
-
       generation,
-
-      project:
-        initialProject.project,
-
-      plan:
-        finalPlan,
-
-      runtime:
-        APP_CONFIG.runtimeId,
-
-      runtimeVersion:
-        APP_CONFIG.version,
-
-      runtimeRelease:
-        APP_CONFIG.release,
-    };
+      project: initialProject.project,
+      plan: finalPlan,
+      runtime: APP_CONFIG.runtimeId,
+      runtimeVersion: APP_CONFIG.version,
+      runtimeRelease: APP_CONFIG.release,
+    }, generationPersistence.assets);
   }
 
   const render =
@@ -1567,60 +1785,72 @@ async function executeComposerPipeline(
       },
     );
 
-  return {
-    success:
-      render.success,
+  let allPersistedAssets =
+    new Map(generationPersistence.assets);
 
-    code:
-      render.result.code,
+  if (render.success && render.outputPath && render.result.outputAsset) {
+    const outputPersistence = await persistMediaAssets(
+      userId,
+      [render.result.outputAsset],
+      initialProject.project.id,
+    );
 
+    if (!outputPersistence.success) {
+      return {
+        success: false,
+        code: "MEDIA_RENDER_PERSISTENCE_FAILED",
+        content:
+          outputPersistence.error ||
+          "The rendered video could not be saved to durable storage.",
+        operation,
+        storyboard,
+        generation: sanitizePersistedAssets(
+          generation,
+          generationPersistence.assets,
+        ),
+        project: initialProject.project,
+        plan: sanitizePersistedAssets(
+          finalPlan,
+          generationPersistence.assets,
+        ),
+        runtime: APP_CONFIG.runtimeId,
+        runtimeVersion: APP_CONFIG.version,
+        runtimeRelease: APP_CONFIG.release,
+      };
+    }
+
+    allPersistedAssets = new Map([
+      ...allPersistedAssets,
+      ...outputPersistence.assets,
+    ]);
+  }
+
+  return sanitizePersistedAssets({
+    success: render.success,
+    code: render.result.code,
     content:
       render.success
         ? "AIOS generated and rendered the video successfully."
         : render.result.error ||
           "AIOS video rendering failed.",
-
     operation,
-
     mediaOptions,
-
     storyboard,
-
     generation,
-
-    project:
-      initialProject.project,
-
-    plan:
-      finalPlan,
-
-    render:
-      render.result,
-
+    project: initialProject.project,
+    plan: finalPlan,
+    render: render.result,
     generationRouter: {
       active: true,
-
       provider: "aios-composer",
-
       model: "aios-composer",
-
       routeSource: "media-generation-router",
-
       automaticFallback: true,
     },
-
-    outputPath:
-      render.outputPath,
-
-    runtime:
-      APP_CONFIG.runtimeId,
-
-    runtimeVersion:
-      APP_CONFIG.version,
-
-    runtimeRelease:
-      APP_CONFIG.release,
-  };
+    runtime: APP_CONFIG.runtimeId,
+    runtimeVersion: APP_CONFIG.version,
+    runtimeRelease: APP_CONFIG.release,
+  }, allPersistedAssets);
 }
 
 async function executeMediaRequest(
@@ -1668,6 +1898,61 @@ export async function GET(
       request,
     );
 
+  const assetId =
+    request.nextUrl.searchParams.get(
+      "assetId",
+    );
+
+  if (assetId) {
+    const authorized =
+      await hasAuthorizedMediaSession(
+        request,
+        identity.userId,
+      );
+
+    if (!authorized) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MEDIA_SESSION_UNAUTHORIZED",
+          content: "A valid media session for this AIOS identity is required.",
+        },
+        401,
+      );
+    }
+
+    const asset =
+      await retrieveMediaAsset({
+        ownerUserId: identity.userId,
+        assetId,
+      });
+
+    if (!asset.success || !asset.body) {
+      return jsonResponse(
+        {
+          success: false,
+          code: asset.code || "MEDIA_ASSET_NOT_FOUND",
+          content: asset.error || "Media asset could not be retrieved.",
+        },
+        asset.code === "MEDIA_ASSET_NOT_FOUND" ? 404 : 502,
+      );
+    }
+
+    return new NextResponse(
+      asset.body,
+      {
+        status: 200,
+        headers: {
+          "Cache-Control": "private, no-store",
+          "Content-Type": asset.contentType || "application/octet-stream",
+          "Content-Length": String(asset.size || asset.body.byteLength),
+          "Content-Disposition": "inline",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
+  }
+
   const videoId =
     request.nextUrl.searchParams.get(
       "videoId",
@@ -1682,6 +1967,25 @@ export async function GET(
     request.nextUrl.searchParams.get(
       "provider",
     ) || "google";
+
+  if (videoId) {
+    const authorized =
+      await hasAuthorizedMediaSession(
+        request,
+        identity.userId,
+      );
+
+    if (!authorized) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MEDIA_SESSION_UNAUTHORIZED",
+          content: "A valid media session for this AIOS identity is required.",
+        },
+        401,
+      );
+    }
+  }
 
   if (
     videoId &&
@@ -1723,34 +2027,112 @@ export async function GET(
             job.videoUri,
           );
 
-        const body =
-          await mediaResponse.arrayBuffer();
+        const buffer =
+          Buffer.from(
+            await mediaResponse.arrayBuffer(),
+          );
 
-        return new NextResponse(
-          body,
-          {
-            status: 200,
+        const temporaryDirectory =
+          await fs.mkdtemp(
+            path.join(
+              os.tmpdir(),
+              "aios-media-google-",
+            ),
+          );
 
-            headers: {
-              "Cache-Control":
-                "private, max-age=300",
+        const temporaryPath =
+          path.join(
+            temporaryDirectory,
+            "generated-video.mp4",
+          );
 
-              "Content-Type":
-                mediaResponse.headers.get(
-                  "content-type",
-                ) ||
-                "video/mp4",
+        try {
+          await fs.writeFile(
+            temporaryPath,
+            buffer,
+          );
 
-              "Content-Disposition":
-                `inline; filename="aios-${encodeURIComponent(
-                  videoId.replace(
-                    /[^a-zA-Z0-9_-]/g,
-                    "-",
-                  ),
-                )}.mp4"`,
+          const persisted =
+            await persistMediaAsset({
+              ownerUserId: identity.userId,
+              localPath: temporaryPath,
+              type: "video",
+              projectId: `google-${videoId}`,
+            });
+
+          if (
+            !persisted.success ||
+            !persisted.assetId
+          ) {
+            return jsonResponse(
+              {
+                success: false,
+                code: "MEDIA_ASSET_PERSISTENCE_FAILED",
+                content:
+                  persisted.error ||
+                  "Google Veo output could not be saved to durable storage.",
+              },
+              502,
+            );
+          }
+
+          const stored =
+            await retrieveMediaAsset({
+              ownerUserId: identity.userId,
+              assetId: persisted.assetId,
+            });
+
+          if (!stored.success || !stored.body) {
+            try {
+              await deleteMediaAsset({
+                ownerUserId: identity.userId,
+                assetId: persisted.assetId,
+              });
+            } catch {
+              // Best-effort cleanup after a failed verification read.
+            }
+
+            return jsonResponse(
+              {
+                success: false,
+                code: stored.code || "MEDIA_ASSET_RETRIEVE_FAILED",
+                content: stored.error || "Stored Google Veo output could not be read.",
+              },
+              502,
+            );
+          }
+
+          return new NextResponse(
+            stored.body,
+            {
+              status: 200,
+              headers: {
+                "Cache-Control": "private, no-store",
+                "Content-Type": stored.contentType || "video/mp4",
+                "Content-Length": String(stored.size || stored.body.byteLength),
+                "Content-Disposition":
+                  `inline; filename="aios-${encodeURIComponent(
+                    videoId.replace(/[^a-zA-Z0-9_-]/g, "-"),
+                  )}.mp4"`,
+                "X-AIOS-Media-Asset-Id": persisted.assetId,
+                "X-AIOS-Media-Asset-Url":
+                  `/api/media?assetId=${encodeURIComponent(persisted.assetId)}`,
+              },
             },
-          },
-        );
+          );
+        } finally {
+          try {
+            await fs.rm(
+              temporaryDirectory,
+              {
+                recursive: true,
+                force: true,
+              },
+            );
+          } catch {
+            // Best-effort temporary file cleanup.
+          }
+        }
       }
 
       return jsonResponse(
@@ -2224,6 +2606,26 @@ export async function POST(
       ) ||
       "en";
 
+    const operation =
+      resolveOperation(body.operation);
+
+    if (isPaidMediaOperation(operation)) {
+      const storageCheck =
+        await verifyDurableStorageConnectivity();
+
+      if (!storageCheck.success) {
+        return applyIdentityCookie(
+          jsonResponse(
+            storageUnavailableResponse(
+              storageCheck.reason || storageCheck.error,
+            ),
+            503,
+          ),
+          identity.userId,
+        );
+      }
+    }
+
     const result =
       await runWithUserContext(
         identity.userId,
@@ -2256,45 +2658,50 @@ export async function POST(
           ? 400
           : 500;
 
-    return applyIdentityCookie(
-      jsonResponse(
-        {
-          ...result,
+    const response =
+      applyIdentityCookie(
+        jsonResponse(
+          {
+            ...result,
 
-          userId:
-            identity.userId,
+            userId:
+              identity.userId,
 
-          identityMode:
-            "anonymous-alpha",
+            identityMode:
+              "anonymous-alpha",
 
-          dataIsolated:
-            true,
+            dataIsolated:
+              true,
 
-          locale,
+            locale,
 
-          runtime:
-            APP_CONFIG.runtimeId,
+            runtime:
+              APP_CONFIG.runtimeId,
 
-          runtimeStage:
-            APP_CONFIG.stage,
+            runtimeStage:
+              APP_CONFIG.stage,
 
-          runtimeVersion:
-            APP_CONFIG.version,
+            runtimeVersion:
+              APP_CONFIG.version,
 
-          runtimeRelease:
-            APP_CONFIG.release,
+            runtimeRelease:
+              APP_CONFIG.release,
 
-          latencyMs:
-            Date.now() -
-            startedAt,
+            latencyMs:
+              Date.now() -
+              startedAt,
 
-          timestamp:
-            Date.now(),
-        },
-        status,
-      ),
-      identity.userId,
-    );
+            timestamp:
+              Date.now(),
+          },
+          status,
+        ),
+        identity.userId,
+      );
+
+    return isPaidMediaOperation(operation)
+      ? applyMediaSessionCookie(response, identity.userId)
+      : response;
   } catch (error) {
     const message =
       error instanceof Error
