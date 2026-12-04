@@ -2112,14 +2112,14 @@ export async function GET(
 
           const stored =
             await retrieveMediaAsset({
-              ownerUserId: identity.userId,
+              ownerUserId: videoMediaSession!.principal,
               assetId: persisted.assetId,
             });
 
           if (!stored.success || !stored.body) {
             try {
               await deleteMediaAsset({
-                ownerUserId: identity.userId,
+                ownerUserId: videoMediaSession!.principal,
                 assetId: persisted.assetId,
               });
             } catch {
