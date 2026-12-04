@@ -254,7 +254,7 @@ async function requireMediaPrincipal(
   };
 }
 
-async function resolveOrCreateMediaPrincipal(
+async function resolveMediaPrincipal(
   request: NextRequest,
 ): Promise<ResolvedMediaPrincipal> {
   const existing =
@@ -2088,7 +2088,7 @@ export async function GET(
 
           const persisted =
             await persistMediaAsset({
-              ownerUserId: identity.userId,
+              ownerUserId: videoMediaSession!.principal,
               localPath: temporaryPath,
               type: "video",
               projectId: `google-${videoId}`,
@@ -2643,6 +2643,9 @@ export async function POST(
     const operation =
       resolveOperation(body.operation);
 
+    const mediaSession =
+      await resolveMediaPrincipal(request);
+    
     if (isPaidMediaOperation(operation)) {
       const storageCheck =
         await verifyDurableStorageConnectivity();
@@ -2666,6 +2669,7 @@ export async function POST(
         () =>
           executeMediaRequest(
             body,
+            mediaSession.principal,
             identity.userId,
             locale,
           ),
@@ -2733,8 +2737,11 @@ export async function POST(
         identity.userId,
       );
 
-    return isPaidMediaOperation(operation)
-      ? applyMediaSessionCookie(response, identity.userId)
+    return mediaSession.cookieValue
+      ? setMediaSessionCookie(
+          response,
+          mediaSession.cookieValue,
+        )
       : response;
   } catch (error) {
     const message =
