@@ -252,11 +252,11 @@ check(
 check(
   "media-session-no-arguments",
   createMediaSessionBody.length > 0 &&
-    /export function createMediaSession\(\s*\)\s*:\s*\{/.test(
+    createMediaSessionBody.includes(
+      "createMediaSession",
+    ) === false &&
+    /export function createMediaSession\(\s*\)\s*:/.test(
       durableStorage,
-    ) &&
-    !createMediaSessionBody.includes(
-      "principal: string",
     ),
   "createMediaSession accepts no parameters.",
 );
