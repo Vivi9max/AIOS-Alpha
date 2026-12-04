@@ -39,6 +39,12 @@ function hasAll(source, values) {
   return values.every((value) => source.includes(value));
 }
 
+/**
+ * Extract a function body using a marker that points directly
+ * to the opening brace of the implementation.
+ *
+ * This deliberately avoids TypeScript return-type object braces.
+ */
 function extractFunctionBody(source, signature) {
   const start = source.indexOf(signature);
 
@@ -107,7 +113,7 @@ function extractFunctionBody(source, signature) {
       continue;
     }
 
-    if (ch === "\"" || ch === "'" || ch === "`") {
+    if (ch === '"' || ch === "'" || ch === "`") {
       quote = ch;
       continue;
     }
@@ -124,22 +130,6 @@ function extractFunctionBody(source, signature) {
   }
 
   return "";
-}
-
-function extractSection(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-
-  if (start === -1) {
-    return "";
-  }
-
-  const end = source.indexOf(endMarker, start + startMarker.length);
-
-  if (end === -1) {
-    return source.slice(start);
-  }
-
-  return source.slice(start, end);
 }
 
 for (const file of requiredFiles) {
@@ -250,9 +240,9 @@ const createMediaSessionBody = extractFunctionBody(
   "export function createMediaSession(",
 );
 
-const resolveMediaSessionBody = extractFunctionBody(
-  durableStorage,
-  "export async function resolveMediaSession(",
+const resolveMediaPrincipalBody = extractFunctionBody(
+  mediaRoute,
+  "async function resolveMediaPrincipal(",
 );
 
 check(
@@ -286,11 +276,23 @@ check(
   "Media session signatures use HMAC SHA-256 with the configured session secret.",
 );
 
+/**
+ * FIX 1:
+ * Check the actual timing-safe comparison in the complete source.
+ *
+ * Do not depend on extractFunctionBody for resolveMediaSession:
+ * its TypeScript return type contains an object type before the
+ * implementation body, which can confuse brace-based extraction.
+ *
+ * The length guard is required because timingSafeEqual throws
+ * when the compared buffers have different lengths.
+ */
 check(
   "media-session-timing-safe",
-  durableStorage.includes("crypto.timingSafeEqual") &&
-    resolveMediaSessionBody.includes("timingSafeEqual"),
-  "Media session verification uses timingSafeEqual.",
+  /expected\.length\s*!==\s*actual\.length\s*\|\|\s*!crypto\.timingSafeEqual\(expected,\s*actual\)/.test(
+    durableStorage,
+  ),
+  "Media session signatures are compared with a length guard and crypto.timingSafeEqual.",
 );
 
 check(
@@ -315,36 +317,74 @@ check(
   "Media session uses a seven-day expiry in seconds.",
 );
 
+/**
+ * FIX 2:
+ * Validate resolveMediaSession without extracting its body using
+ * the first opening brace after the function name.
+ *
+ * The return type is:
+ * Promise<{ principal: string; expiresAt: number } | null>
+ *
+ * Its type-level object brace is not the implementation brace.
+ * These checks verify the exported function signature, signed
+ * token validation, expiry rejection, principal validation,
+ * and the returned principal/expiry fields.
+ */
 check(
   "resolve-media-session-principal",
-  resolveMediaSessionBody.length > 0 &&
-    resolveMediaSessionBody.includes("principal") &&
-    resolveMediaSessionBody.includes("expiresAt") &&
-    resolveMediaSessionBody.includes("decoded.expiresAt <="),
-  "resolveMediaSession returns a principal and rejects expired sessions.",
+  /export async function resolveMediaSession\(\s*token:\s*string,\s*\):\s*Promise<\{\s*principal:\s*string;\s*expiresAt:\s*number\s*\}\s*\|\s*null>/.test(
+    durableStorage,
+  ) &&
+    durableStorage.includes("crypto.timingSafeEqual(expected, actual)") &&
+    durableStorage.includes(
+      "decoded.expiresAt <= Math.floor(Date.now() / 1000)",
+    ) &&
+    durableStorage.includes("typeof decoded.principal !== \"string\"") &&
+    /return\s*\{\s*principal,\s*expiresAt:\s*decoded\.expiresAt/s.test(
+      durableStorage,
+    ),
+  "resolveMediaSession verifies the signature, rejects expired sessions, validates principal, and returns principal plus expiresAt.",
 );
 
 check(
   "media-session-no-userId",
   !createMediaSessionBody.includes("session.userId") &&
-    !resolveMediaSessionBody.includes("resolved.userId") &&
+    !durableStorage.includes("resolved.userId") &&
     !mediaRoute.includes("session.userId") &&
     !mediaRoute.includes("resolved.userId"),
   "No session.userId or resolved.userId access remains.",
 );
 
-const resolveMediaPrincipalBody = extractFunctionBody(
+/**
+ * FIX 3:
+ * The actual route helper does not call resolveMediaSession directly.
+ *
+ * Its real call chain is:
+ * resolveMediaPrincipal
+ *   -> requireMediaPrincipal
+ *       -> resolveMediaSession
+ *   -> createMediaSession (when no valid session exists)
+ *   -> return session.principal
+ *
+ * Verify this real architecture instead of requiring the helper
+ * to contain calls that belong to requireMediaPrincipal.
+ */
+const requireMediaPrincipalBody = extractFunctionBody(
   mediaRoute,
-  "async function resolveMediaPrincipal(",
+  "async function requireMediaPrincipal(",
 );
 
 check(
   "resolve-media-principal-helper",
   resolveMediaPrincipalBody.length > 0 &&
-    resolveMediaPrincipalBody.includes("resolveMediaSession") &&
-    resolveMediaPrincipalBody.includes("createMediaSession") &&
-    resolveMediaPrincipalBody.includes("session.principal"),
-  "resolveMediaPrincipal resolves or creates a signed media session.",
+    resolveMediaPrincipalBody.includes("requireMediaPrincipal(request)") &&
+    resolveMediaPrincipalBody.includes("createMediaSession()") &&
+    resolveMediaPrincipalBody.includes("session.principal") &&
+    resolveMediaPrincipalBody.includes("session.cookieValue") &&
+    requireMediaPrincipalBody.length > 0 &&
+    requireMediaPrincipalBody.includes("resolveMediaSession(token)") &&
+    requireMediaPrincipalBody.includes("session.principal"),
+  "resolveMediaPrincipal reuses a verified session or creates a new signed session with an independent principal.",
 );
 
 check(
