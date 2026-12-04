@@ -197,19 +197,11 @@ function applyIdentityCookie(
   return response;
 }
 
-function normalizeSessionOwner(userId: string): string {
-  return userId
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "")
-    .slice(0, 80);
-}
-
 function applyMediaSessionCookie(
   response: NextResponse,
-  userId: string,
+  mediaPrincipal: string,
 ): NextResponse {
-  const session = createMediaSession(userId);
+  const session = createMediaSession(mediaPrincipal);
 
   response.cookies.set(
     MEDIA_SESSION_COOKIE_NAME,
@@ -226,21 +218,48 @@ function applyMediaSessionCookie(
   return response;
 }
 
-async function hasAuthorizedMediaSession(
+async function resolveMediaPrincipal(
   request: NextRequest,
-  userId: string,
-): Promise<boolean> {
+): Promise<string | null> {
   const token =
     request.cookies.get(MEDIA_SESSION_COOKIE_NAME)?.value;
 
-  if (!token) return false;
+  if (!token) return null;
 
   const session = await resolveMediaSession(token);
 
-  return Boolean(
-    session &&
-    session.userId === normalizeSessionOwner(userId),
-  );
+  if (!session) return null;
+
+  const principal =
+    typeof session.userId === "string"
+      ? session.userId.trim()
+      : "";
+
+  if (!principal) return null;
+
+  return principal;
+}
+
+async function ensureMediaPrincipal(
+  request: NextRequest,
+): Promise<{
+  principal: string;
+  issued: boolean;
+}> {
+  const existing =
+    await resolveMediaPrincipal(request);
+
+  if (existing) {
+    return {
+      principal: existing,
+      issued: false,
+    };
+  }
+
+  return {
+    principal: createMediaSession().userId,
+    issued: true,
+  };
 }
 
 function publicMediaAsset(
@@ -265,7 +284,7 @@ function publicMediaAsset(
 }
 
 async function persistMediaAssets(
-  userId: string,
+  mediaPrincipal: string,
   assets: MediaAsset[],
   projectId: string,
 ): Promise<{
@@ -292,7 +311,7 @@ async function persistMediaAssets(
           : undefined;
 
       const result = await persistMediaAsset({
-        ownerUserId: userId,
+        ownerUserId: mediaPrincipal,
         localPath: asset.storageKey,
         type: asset.type,
         sceneId,
@@ -321,7 +340,7 @@ async function persistMediaAssets(
       createdAssetIds.map(async (assetId) => {
         try {
           await deleteMediaAsset({
-            ownerUserId: userId,
+            ownerUserId: mediaPrincipal,
             assetId,
           });
         } catch {
@@ -892,6 +911,7 @@ function resolveMediaRouterModel(
  */
 async function executeComposerFallback(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
   route: ReturnType<
@@ -906,6 +926,7 @@ async function executeComposerFallback(
         operation:
           "render",
       },
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -944,6 +965,7 @@ async function executeComposerFallback(
 
 async function executeDirectVideoCreate(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ) {
@@ -1067,6 +1089,7 @@ async function executeDirectVideoCreate(
 
     return executeComposerFallback(
       body,
+      mediaPrincipal,
       userId,
       locale,
       route,
@@ -1319,6 +1342,7 @@ async function executeDirectVideoStatus(
 
 async function executeComposerPipeline(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ): Promise<Record<string, unknown>> {
@@ -1333,6 +1357,7 @@ async function executeComposerPipeline(
   ) {
     return executeDirectVideoCreate(
       body,
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -1855,6 +1880,7 @@ async function executeComposerPipeline(
 
 async function executeMediaRequest(
   body: MediaRequestBody,
+  mediaPrincipal: string,
   userId: string,
   locale: string,
 ): Promise<Record<string, unknown>> {
@@ -1869,6 +1895,7 @@ async function executeMediaRequest(
   ) {
     return executeDirectVideoCreate(
       body,
+      mediaPrincipal,
       userId,
       locale,
     );
@@ -1885,6 +1912,7 @@ async function executeMediaRequest(
 
   return executeComposerPipeline(
     body,
+    mediaPrincipal,
     userId,
     locale,
   );

@@ -64,6 +64,12 @@ const founderRoute =
 const proxy =
   read("proxy.ts");
 
+const durableStorage =
+  read("lib/runtime/media/durable-storage.ts");
+
+const mediaRoute =
+  read("app/api/media/route.ts");
+
 let packageJson = {};
 
 try {
@@ -156,6 +162,106 @@ check(
   ] ===
     "node scripts/verify-content-factory-c172-1.mjs",
   "Verification command is registered.",
+);
+
+check(
+  "media-session-crypto-random",
+  durableStorage.includes("randomBytes") &&
+    durableStorage.includes("createHmac") &&
+    durableStorage.includes("timingSafeEqual"),
+  "Media principal uses cryptographic randomness with HMAC signing and timing-safe verification.",
+);
+
+check(
+  "media-session-independent-of-user-cookie",
+  durableStorage.length > 0 &&
+    !durableStorage.includes("AIOS_USER_COOKIE") &&
+    !durableStorage.includes("resolveAlphaIdentity") &&
+    !durableStorage.includes("identity.userId"),
+  "Media session does not depend on the unsigned AIOS identity cookie.",
+);
+
+check(
+  "media-session-server-created",
+  durableStorage.includes("createMediaSession") &&
+    durableStorage.includes("randomBytes("),
+  "Media session principal is generated server-side.",
+);
+
+check(
+  "media-session-no-client-owner",
+  durableStorage.length > 0 &&
+    !durableStorage.includes("ownerUserId") &&
+    !durableStorage.includes("ownerId") &&
+    !durableStorage.includes("headers.get(\"x-"),
+  "Media session creation does not accept client-provided owner identifiers.",
+);
+
+check(
+  "media-session-expiry-validated",
+  durableStorage.includes("expiresAt") &&
+    durableStorage.includes("Date.now()"),
+  "Media session validates expiry.",
+);
+
+check(
+  "media-session-signature-verified",
+  durableStorage.includes("timingSafeEqual") &&
+    durableStorage.includes("createHmac"),
+  "Media session signature is verified with timing-safe comparison.",
+);
+
+check(
+  "media-route-uses-signed-session",
+  mediaRoute.includes("createMediaSession") ||
+    mediaRoute.includes("verifyMediaSession") ||
+    mediaRoute.includes("readMediaSession"),
+  "Media route resolves ownership from the signed media session.",
+);
+
+check(
+  "media-route-no-unsigned-identity-owner",
+  mediaRoute.length > 0 &&
+    !mediaRoute.includes("resolveAlphaIdentity().userId") &&
+    !mediaRoute.includes("identity.userId"),
+  "Media route does not derive ownership from the unsigned AIOS identity.",
+);
+
+check(
+  "media-route-no-client-owner-trust",
+  mediaRoute.length > 0 &&
+    !mediaRoute.includes("ownerUserId") &&
+    !mediaRoute.includes("body.ownerId") &&
+    !mediaRoute.includes("searchParams.get(\"owner"),
+  "Media route does not trust client-provided owner identifiers.",
+);
+
+check(
+  "media-route-sets-httponly-cookie",
+  mediaRoute.includes("HttpOnly") ||
+    mediaRoute.includes("httpOnly"),
+  "Media session cookie is set HttpOnly.",
+);
+
+check(
+  "media-route-veo-proxy-preserved",
+  mediaRoute.includes("veo") ||
+    mediaRoute.includes("Veo"),
+  "Google Veo proxy behavior remains present in the media route.",
+);
+
+check(
+  "r2-config-preserved",
+  durableStorage.includes("R2_") ||
+    durableStorage.includes("r2"),
+  "R2 configuration checks remain in durable storage module.",
+);
+
+check(
+  "redis-metadata-preserved",
+  durableStorage.includes("redis") ||
+    durableStorage.includes("Redis"),
+  "Redis-only metadata requirements remain in durable storage module.",
 );
 
 for (const item of checks) {
