@@ -6,6 +6,8 @@ import Link from "next/link";
 const STORAGE_KEY = "aios-founder-access-key";
 const API_PATH = "/api/founder/media-storage";
 
+type CheckValue = boolean | undefined;
+
 interface DiagnosticResult {
   success?: boolean;
   code?: string;
@@ -15,6 +17,16 @@ interface DiagnosticResult {
   configuration?: {
     durableStorage?: boolean;
     metadataStoreReady?: boolean;
+    r2EndpointPresent?: CheckValue;
+    r2EndpointValid?: CheckValue;
+    r2BucketPresent?: CheckValue;
+    r2AccessKeyIdPresent?: CheckValue;
+    r2SecretAccessKeyPresent?: CheckValue;
+    redisUrlPresent?: CheckValue;
+    redisTokenPresent?: CheckValue;
+    redisModeReady?: CheckValue;
+    mediaSessionSecretReady?: CheckValue;
+    r2Configured?: CheckValue;
   };
   durationMs?: number;
   timestamp?: number;
@@ -26,6 +38,12 @@ function readFounderKey(): string {
   } catch {
     return "";
   }
+}
+
+function yesNo(value: CheckValue): string {
+  if (value === true) return "YES";
+  if (value === false) return "NO";
+  return "NOT REPORTED";
 }
 
 export default function FounderMediaStoragePage() {
@@ -89,6 +107,7 @@ export default function FounderMediaStoragePage() {
 
   const roundTrip = result?.checks?.r2RedisRoundTrip ?? "NOT_RUN";
   const passed = result?.success === true && roundTrip === "PASS";
+  const config = result?.configuration;
 
   return (
     <main
@@ -130,11 +149,11 @@ export default function FounderMediaStoragePage() {
               letterSpacing: "0.13em",
             }}
           >
-            PRIVATE FOUNDER ACCESS · C172.1.5.2
+            PRIVATE FOUNDER ACCESS · C172.1.5.3
           </div>
 
           <h1 style={{ margin: "10px 0 0", fontSize: 27 }}>
-            媒体存储真实读写验收
+            媒体存储配置诊断与真实验收
           </h1>
 
           <p
@@ -145,8 +164,8 @@ export default function FounderMediaStoragePage() {
               lineHeight: 1.7,
             }}
           >
-            对生产环境 Cloudflare R2 和 Upstash Redis
-            执行真实写入、读取、内容一致性比较和清理。
+            分别检查 Cloudflare R2、Upstash Redis 和媒体 Session
+            配置状态，再执行真实写入、读取、内容一致性比较和清理。
             不调用任何付费媒体生成服务。
           </p>
         </header>
@@ -228,7 +247,6 @@ export default function FounderMediaStoragePage() {
             }}
           >
             <h2 style={{ margin: 0, fontSize: 17 }}>验收结果</h2>
-
             <strong
               style={{
                 fontSize: 13,
@@ -251,7 +269,6 @@ export default function FounderMediaStoragePage() {
             <div style={{ fontSize: 11, color: "#64748b", fontWeight: 900 }}>
               R2 + REDIS ROUND-TRIP
             </div>
-
             <div
               style={{
                 marginTop: 8,
@@ -267,7 +284,6 @@ export default function FounderMediaStoragePage() {
             >
               {roundTrip}
             </div>
-
             <p
               style={{
                 margin: "8px 0 0",
@@ -277,58 +293,54 @@ export default function FounderMediaStoragePage() {
               }}
             >
               只有 R2 上传与下载内容一致、Redis 写入与读取一致，
-              并且临时数据清理成功，才会显示 PASS。
+              并且两端临时数据清理及删除后复查均成功，才会显示 PASS。
             </p>
           </div>
 
           {result && (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                gap: 10,
-                marginTop: 14,
-              }}
-            >
-              <Evidence
-                label="HTTP STATUS"
-                value={String(httpStatus ?? "—")}
-              />
-              <Evidence
-                label="DURATION"
-                value={
-                  duration === null ? "—" : `${duration} ms`
-                }
-              />
-              <Evidence
-                label="R2 CONFIGURED"
-                value={
-                  result.configuration?.durableStorage
-                    ? "YES"
-                    : "NO"
-                }
-              />
-              <Evidence
-                label="REDIS READY"
-                value={
-                  result.configuration?.metadataStoreReady
-                    ? "YES"
-                    : "NO"
-                }
-              />
-              <Evidence
-                label="RESULT CODE"
-                value={result.code || "—"}
-              />
-              <Evidence
-                label="SERVER TIME"
-                value={
-                  result.timestamp
-                    ? new Date(result.timestamp).toLocaleString()
-                    : "—"
-                }
-              />
-            </div>
+            <>
+              <h3 style={{ margin: "20px 0 10px", fontSize: 14 }}>
+                配置检查（仅显示状态，不显示任何密钥或配置值）
+              </h3>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: 10,
+                }}
+              >
+                <Evidence label="R2 ENDPOINT PRESENT" value={yesNo(config?.r2EndpointPresent)} />
+                <Evidence label="R2 ENDPOINT VALID (HTTPS)" value={yesNo(config?.r2EndpointValid)} />
+                <Evidence label="R2 BUCKET PRESENT" value={yesNo(config?.r2BucketPresent)} />
+                <Evidence label="R2 ACCESS KEY PRESENT" value={yesNo(config?.r2AccessKeyIdPresent)} />
+                <Evidence label="R2 SECRET KEY PRESENT" value={yesNo(config?.r2SecretAccessKeyPresent)} />
+                <Evidence label="R2 CONFIGURED" value={yesNo(config?.r2Configured)} />
+                <Evidence label="REDIS URL PRESENT" value={yesNo(config?.redisUrlPresent)} />
+                <Evidence label="REDIS TOKEN PRESENT" value={yesNo(config?.redisTokenPresent)} />
+                <Evidence label="REDIS PERSISTENT MODE" value={yesNo(config?.redisModeReady ?? config?.metadataStoreReady)} />
+                <Evidence label="MEDIA SESSION SECRET VALID" value={yesNo(config?.mediaSessionSecretReady)} />
+                <Evidence label="DURABLE STORAGE READY" value={yesNo(config?.durableStorage)} />
+              </div>
+
+              <h3 style={{ margin: "20px 0 10px", fontSize: 14 }}>
+                运行记录
+              </h3>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                  gap: 10,
+                }}
+              >
+                <Evidence label="HTTP STATUS" value={String(httpStatus ?? "—")} />
+                <Evidence label="DURATION" value={duration === null ? "—" : `${duration} ms`} />
+                <Evidence label="RESULT CODE" value={result.code || "—"} />
+                <Evidence
+                  label="SERVER TIME"
+                  value={result.timestamp ? new Date(result.timestamp).toLocaleString() : "—"}
+                />
+              </div>
+            </>
           )}
         </section>
 

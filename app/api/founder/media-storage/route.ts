@@ -56,6 +56,11 @@ export async function POST(request: NextRequest) {
 
   try {
     const status = getDurableMediaStorageStatus();
+    const configuration = {
+      durableStorage: status.configured,
+      metadataStoreReady: status.metadataStoreReady,
+      ...status.checks,
+    };
 
     if (!status.configured) {
       return jsonResponse(
@@ -65,10 +70,7 @@ export async function POST(request: NextRequest) {
           checks: {
             r2RedisRoundTrip: "NOT_RUN",
           },
-          configuration: {
-            durableStorage: false,
-            metadataStoreReady: status.metadataStoreReady,
-          },
+          configuration,
           durationMs: Date.now() - startedAt,
           timestamp: Date.now(),
         },
@@ -86,10 +88,7 @@ export async function POST(request: NextRequest) {
           checks: {
             r2RedisRoundTrip: "FAIL",
           },
-          configuration: {
-            durableStorage: true,
-            metadataStoreReady: true,
-          },
+          configuration,
           durationMs: Date.now() - startedAt,
           timestamp: Date.now(),
         },
@@ -103,10 +102,7 @@ export async function POST(request: NextRequest) {
       checks: {
         r2RedisRoundTrip: "PASS",
       },
-      configuration: {
-        durableStorage: true,
-        metadataStoreReady: true,
-      },
+      configuration,
       durationMs: Date.now() - startedAt,
       timestamp: Date.now(),
     });
