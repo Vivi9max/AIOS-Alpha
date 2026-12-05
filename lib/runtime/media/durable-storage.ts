@@ -451,6 +451,41 @@ export async function deleteDurableMediaObject(
   }
 }
 
+async function assertDurableMediaObjectDeleted(
+  objectKey: string,
+): Promise<void> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const signed = signR2Request(
+    "GET",
+    objectKey,
+    sha256(""),
+  );
+
+  const response = await fetch(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+    cache: "no-store",
+  });
+
+  if (response.status === 404) {
+    return;
+  }
+
+  if (response.ok) {
+    await response.arrayBuffer();
+    throw new Error(
+      "R2 object still exists after DELETE.",
+    );
+  }
+
+  throw new Error(
+    `R2 post-delete verification failed with HTTP ${response.status}.`,
+  );
+}
+
 export async function verifyDurableMediaStorage(): Promise<{
   success: boolean;
   reason?: string;
@@ -537,25 +572,37 @@ export async function verifyDurableMediaStorage(): Promise<{
         ? error.message
         : "Durable media storage verification failed.";
   } finally {
-    // 6. Redis DELETE
+    // 6. Redis DELETE, followed by a real GET verification.
     try {
       await storage.delete(redisProbeKey);
+
+      const remainingRedisRecord =
+        await storage.get<typeof redisProbeRecord>(
+          redisProbeKey,
+        );
+
+      if (remainingRedisRecord !== null) {
+        throw new Error(
+          "Redis probe key still exists after DELETE.",
+        );
+      }
     } catch (error) {
       cleanupFailures.push(
         error instanceof Error
-          ? `Redis cleanup failed: ${error.message}`
-          : "Redis cleanup failed.",
+          ? `Redis cleanup or delete verification failed: ${error.message}`
+          : "Redis cleanup or delete verification failed.",
       );
     }
 
-    // 7. R2 DELETE
+    // 7. R2 DELETE, followed by a signed GET that must return HTTP 404.
     try {
       await deleteDurableMediaObject(probeKey);
+      await assertDurableMediaObjectDeleted(probeKey);
     } catch (error) {
       cleanupFailures.push(
         error instanceof Error
-          ? `R2 cleanup failed: ${error.message}`
-          : "R2 cleanup failed.",
+          ? `R2 cleanup or delete verification failed: ${error.message}`
+          : "R2 cleanup or delete verification failed.",
       );
     }
   }
