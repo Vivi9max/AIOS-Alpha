@@ -465,6 +465,127 @@ export async function verifyDurableMediaStorage(): Promise<{
   }
 
   const redisHealth = await storage.health();
+
+  if (!redisHealth.success) {
+    return {
+      success: false,
+      reason: "Redis metadata storage health check failed.",
+    };
+  }
+
+  const probeId = crypto.randomUUID();
+  const probeKey = `health-check/${probeId}`;
+  const redisProbeKey =
+    `${ASSET_KEY_PREFIX}health-check:${probeId}`;
+
+  const payload = Buffer.from(
+    `aios-media-storage-check:${probeId}`,
+  );
+
+  const redisProbeRecord = {
+    probeId,
+    payload: payload.toString("base64"),
+  };
+
+  let failureMessage: string | undefined;
+  const cleanupFailures: string[] = [];
+
+  try {
+    // 1. R2 PUT
+    await putObject(
+      probeKey,
+      payload,
+      "text/plain",
+    );
+
+    // 2. R2 GET
+    const stored = await readDurableMediaObject(
+      probeKey,
+    );
+
+    // 3. Verify actual object bytes
+    if (!Buffer.from(stored.body).equals(payload)) {
+      throw new Error(
+        "R2 storage round-trip verification failed: content mismatch.",
+      );
+    }
+
+    // 4. Redis SET
+    await storage.set(
+      redisProbeKey,
+      redisProbeRecord,
+    );
+
+    // 5. Redis GET
+    const retrievedRecord =
+      await storage.get<typeof redisProbeRecord>(
+        redisProbeKey,
+      );
+
+    if (
+      !retrievedRecord ||
+      retrievedRecord.probeId !== probeId ||
+      retrievedRecord.payload !== redisProbeRecord.payload
+    ) {
+      throw new Error(
+        "Redis metadata round-trip verification failed.",
+      );
+    }
+  } catch (error) {
+    failureMessage =
+      error instanceof Error
+        ? error.message
+        : "Durable media storage verification failed.";
+  } finally {
+    // 6. Redis DELETE
+    try {
+      await storage.delete(redisProbeKey);
+    } catch (error) {
+      cleanupFailures.push(
+        error instanceof Error
+          ? `Redis cleanup failed: ${error.message}`
+          : "Redis cleanup failed.",
+      );
+    }
+
+    // 7. R2 DELETE
+    try {
+      await deleteDurableMediaObject(probeKey);
+    } catch (error) {
+      cleanupFailures.push(
+        error instanceof Error
+          ? `R2 cleanup failed: ${error.message}`
+          : "R2 cleanup failed.",
+      );
+    }
+  }
+
+  if (failureMessage || cleanupFailures.length > 0) {
+    return {
+      success: false,
+      reason: [
+        failureMessage,
+        ...cleanupFailures,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+
+  return {
+    success: true,
+  };
+}
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    return {
+      success: false,
+      reason: status.reason,
+    };
+  }
+
+  const redisHealth = await storage.health();
   if (!redisHealth.success) {
     return {
       success: false,
