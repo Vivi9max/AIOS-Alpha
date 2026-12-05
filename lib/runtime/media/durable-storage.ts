@@ -188,49 +188,134 @@ function getR2Configuration(): R2Configuration | null {
   }
 }
 
-export function getDurableMediaStorageStatus(): {
-  configured: boolean;
-  metadataStoreReady: boolean;
-  reason?: string;
-} {
-  const config = getR2Configuration();
-  const metadataStoreReady = storage.mode === "redis";
-
-  if (!config) {
-    return {
-      configured: false,
-      metadataStoreReady,
-      reason: "R2 storage environment variables are incomplete or invalid.",
-    };
-  }
-
-  if (!metadataStoreReady) {
-    return {
-      configured: false,
-      metadataStoreReady: false,
-      reason:
-        "Redis is required for durable media metadata; memory storage is not durable.",
-    };
-  }
-
-  try {
-    getSessionSecret();
-  } catch (error) {
-    return {
-      configured: false,
-      metadataStoreReady,
-      reason:
-        error instanceof Error
-          ? error.message
-          : "Media session signing secret is missing.",
-    };
-  }
-
-  return {
-    configured: true,
-    metadataStoreReady: true,
-  };
-}
+ export function getDurableMediaStorageStatus(): {
+   configured: boolean;
+   metadataStoreReady: boolean;
++  checks: {
++    r2EndpointPresent: boolean;
++    r2EndpointValid: boolean;
++    r2BucketPresent: boolean;
++    r2AccessKeyIdPresent: boolean;
++    r2SecretAccessKeyPresent: boolean;
++    r2Configured: boolean;
++    redisUrlPresent: boolean;
++    redisTokenPresent: boolean;
++    redisModeReady: boolean;
++    mediaSessionSecretReady: boolean;
++  };
+   reason?: string;
+ } {
+-  const config = getR2Configuration();
+-  const metadataStoreReady = storage.mode === "redis";
+-
+-  if (!config) {
+-    return {
+-      configured: false,
+-      metadataStoreReady,
+-      reason: "R2 storage environment variables are incomplete or invalid.",
+-    };
+-  }
+-
+-  if (!metadataStoreReady) {
+-    return {
+-      configured: false,
+-      metadataStoreReady: false,
+-      reason:
+-        "Redis is required for durable media metadata; memory storage is not durable.",
+-    };
+-  }
+-
+-  try {
+-    getSessionSecret();
+-  } catch (error) {
+-    return {
+-      configured: false,
+-      metadataStoreReady,
+-      reason:
+-        error instanceof Error
+-          ? error.message
+-          : "Media session signing secret is missing.",
+-    };
+-  }
+-
+-  return {
+-    configured: true,
+-    metadataStoreReady: true,
+-  };
++  const endpointValue =
++    process.env.AIOS_MEDIA_STORAGE_ENDPOINT?.trim() ?? "";
++  const bucket =
++    process.env.AIOS_MEDIA_STORAGE_BUCKET?.trim() ?? "";
++  const accessKeyId =
++    process.env.AIOS_MEDIA_STORAGE_ACCESS_KEY_ID?.trim() ?? "";
++  const secretAccessKey =
++    process.env.AIOS_MEDIA_STORAGE_SECRET_ACCESS_KEY?.trim() ?? "";
++  const redisUrlPresent =
++    Boolean(process.env.UPSTASH_REDIS_REST_URL?.trim());
++  const redisTokenPresent =
++    Boolean(process.env.UPSTASH_REDIS_REST_TOKEN?.trim());
++  const metadataStoreReady =
++    storage.mode === "redis";
++
++  let r2EndpointValid = false;
++  if (endpointValue) {
++    try {
++      const endpoint = new URL(endpointValue);
++      r2EndpointValid =
++        endpoint.protocol === "https:" &&
++        Boolean(endpoint.hostname);
++    } catch {
++      r2EndpointValid = false;
++    }
++  }
++
++  let mediaSessionSecretReady = false;
++  try {
++    getSessionSecret();
++    mediaSessionSecretReady = true;
++  } catch {
++    mediaSessionSecretReady = false;
++  }
++
++  const checks = {
++    r2EndpointPresent: Boolean(endpointValue),
++    r2EndpointValid,
++    r2BucketPresent: Boolean(bucket),
++    r2AccessKeyIdPresent: Boolean(accessKeyId),
++    r2SecretAccessKeyPresent: Boolean(secretAccessKey),
++    r2Configured:
++      Boolean(endpointValue) &&
++      r2EndpointValid &&
++      Boolean(bucket) &&
++      Boolean(accessKeyId) &&
++      Boolean(secretAccessKey),
++    redisUrlPresent,
++    redisTokenPresent,
++    redisModeReady: metadataStoreReady,
++    mediaSessionSecretReady,
++  };
++
++  const configured =
++    checks.r2Configured &&
++    checks.redisModeReady &&
++    checks.mediaSessionSecretReady;
++
++  let reason: string | undefined;
++  if (!checks.r2Configured) {
++    reason = "One or more R2 configuration checks failed.";
++  } else if (!checks.redisModeReady) {
++    reason = "Redis persistent storage mode is not active.";
++  } else if (!checks.mediaSessionSecretReady) {
++    reason = "Media session signing secret is missing or invalid.";
++  }
++
++  return {
++    configured,
++    metadataStoreReady,
++    checks,
++    ...(reason ? { reason } : {}),
++  };
+ }
 
 export function isDurableStorageConfigured(): boolean {
   return getDurableMediaStorageStatus().configured;
