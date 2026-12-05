@@ -576,49 +576,6 @@ export async function verifyDurableMediaStorage(): Promise<{
     success: true,
   };
 }
-  const status = getDurableMediaStorageStatus();
-
-  if (!status.configured) {
-    return {
-      success: false,
-      reason: status.reason,
-    };
-  }
-
-  const redisHealth = await storage.health();
-  if (!redisHealth.success) {
-    return {
-      success: false,
-      reason: "Redis metadata storage health check failed.",
-    };
-  }
-
-  const probeKey = `health-check/${crypto.randomUUID()}`;
-
-  try {
-    await putObject(
-      probeKey,
-      Buffer.from("aios-media-storage-check"),
-      "text/plain",
-    );
-    await deleteDurableMediaObject(probeKey);
-    return { success: true };
-  } catch (error) {
-    try {
-      await deleteDurableMediaObject(probeKey);
-    } catch {
-      // Best-effort cleanup of the isolated health-check object.
-    }
-
-    return {
-      success: false,
-      reason:
-        error instanceof Error
-          ? error.message
-          : "R2 storage verification failed.",
-    };
-  }
-}
 
 export async function verifyDurableStorageConnectivity(): Promise<{
   success: boolean;
