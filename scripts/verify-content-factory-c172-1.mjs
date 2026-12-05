@@ -549,6 +549,17 @@ check(
   "R2 operations use signed requests rather than public object URLs.",
 );
 
+check(
+  "media-storage-round-trip-verification",
+  durableStorage.includes("readDurableMediaObject") &&
+    durableStorage.includes("Buffer.from(stored.body).equals(payload)") &&
+    durableStorage.includes("storage.set(") &&
+    durableStorage.includes("storage.get<typeof redisProbeRecord>") &&
+    durableStorage.includes("storage.delete(redisProbeKey)") &&
+    durableStorage.includes("deleteDurableMediaObject(probeKey)"),
+  "Durable storage verifies R2 and Redis write, read, content integrity, and cleanup.",
+);
+
 for (const item of checks) {
   console.log(
     `${item.passed ? "PASS" : "FAIL"} ${item.name}` +
