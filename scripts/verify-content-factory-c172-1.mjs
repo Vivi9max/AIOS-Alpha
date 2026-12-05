@@ -575,6 +575,15 @@ check(
   "Durable storage verifies R2 and Redis write, read, content integrity, and cleanup.",
 );
 
+check(
+  "media-storage-delete-readback-verification",
+  durableStorage.includes("remainingRedisRecord !== null") &&
+    durableStorage.includes("assertDurableMediaObjectDeleted(probeKey)") &&
+    durableStorage.includes("if (response.status === 404)") &&
+    durableStorage.includes("R2 object still exists after DELETE."),
+  "Redis deletion is confirmed by GET returning null and R2 deletion by GET returning HTTP 404.",
+);
+
 /**
  * C172.1.5.2 Founder-only durable storage diagnostic checks.
  */
