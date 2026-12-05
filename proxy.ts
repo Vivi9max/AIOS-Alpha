@@ -60,6 +60,11 @@ const PUBLIC_PATHS = [
   // C172.1 Founder-only project overview.
   // The destination API performs its own Founder authentication.
   "/api/founder/content-factory",
+
+  // C172.1.5.2 Founder-only durable media diagnostics.
+  // The page and API perform their own Founder authentication.
+  "/founder/media-storage",
+  "/api/founder/media-storage",
 ];
 
 function isPublicPath(

@@ -191,44 +191,94 @@ function getR2Configuration(): R2Configuration | null {
 export function getDurableMediaStorageStatus(): {
   configured: boolean;
   metadataStoreReady: boolean;
+  checks: {
+    r2EndpointPresent: boolean;
+    r2EndpointValid: boolean;
+    r2BucketPresent: boolean;
+    r2AccessKeyIdPresent: boolean;
+    r2SecretAccessKeyPresent: boolean;
+    r2Configured: boolean;
+    redisUrlPresent: boolean;
+    redisTokenPresent: boolean;
+    redisModeReady: boolean;
+    mediaSessionSecretReady: boolean;
+  };
   reason?: string;
 } {
-  const config = getR2Configuration();
+  const endpointValue =
+    process.env.AIOS_MEDIA_STORAGE_ENDPOINT?.trim() ?? "";
+  const bucket =
+    process.env.AIOS_MEDIA_STORAGE_BUCKET?.trim() ?? "";
+  const accessKeyId =
+    process.env.AIOS_MEDIA_STORAGE_ACCESS_KEY_ID?.trim() ?? "";
+  const secretAccessKey =
+    process.env.AIOS_MEDIA_STORAGE_SECRET_ACCESS_KEY?.trim() ?? "";
+  const redisUrlPresent =
+    Boolean(process.env.UPSTASH_REDIS_REST_URL?.trim());
+  const redisTokenPresent =
+    Boolean(process.env.UPSTASH_REDIS_REST_TOKEN?.trim());
   const metadataStoreReady = storage.mode === "redis";
 
-  if (!config) {
-    return {
-      configured: false,
-      metadataStoreReady,
-      reason: "R2 storage environment variables are incomplete or invalid.",
-    };
+  let r2EndpointValid = false;
+
+  if (endpointValue) {
+    try {
+      const endpoint = new URL(endpointValue);
+      r2EndpointValid =
+        endpoint.protocol === "https:" &&
+        Boolean(endpoint.hostname);
+    } catch {
+      r2EndpointValid = false;
+    }
   }
 
-  if (!metadataStoreReady) {
-    return {
-      configured: false,
-      metadataStoreReady: false,
-      reason:
-        "Redis is required for durable media metadata; memory storage is not durable.",
-    };
-  }
+  let mediaSessionSecretReady = false;
 
   try {
     getSessionSecret();
-  } catch (error) {
-    return {
-      configured: false,
-      metadataStoreReady,
-      reason:
-        error instanceof Error
-          ? error.message
-          : "Media session signing secret is missing.",
-    };
+    mediaSessionSecretReady = true;
+  } catch {
+    mediaSessionSecretReady = false;
+  }
+
+  const checks = {
+    r2EndpointPresent: Boolean(endpointValue),
+    r2EndpointValid,
+    r2BucketPresent: Boolean(bucket),
+    r2AccessKeyIdPresent: Boolean(accessKeyId),
+    r2SecretAccessKeyPresent: Boolean(secretAccessKey),
+    r2Configured:
+      Boolean(endpointValue) &&
+      r2EndpointValid &&
+      Boolean(bucket) &&
+      Boolean(accessKeyId) &&
+      Boolean(secretAccessKey),
+    redisUrlPresent,
+    redisTokenPresent,
+    redisModeReady: metadataStoreReady,
+    mediaSessionSecretReady,
+  };
+
+  const configured =
+    checks.r2Configured &&
+    checks.redisModeReady &&
+    checks.mediaSessionSecretReady;
+
+  let reason: string | undefined;
+
+  if (!checks.r2Configured) {
+    reason = "One or more R2 configuration checks failed.";
+  } else if (!checks.redisModeReady) {
+    reason = "Redis persistent storage mode is not active.";
+  } else if (!checks.mediaSessionSecretReady) {
+    reason = "Media session signing secret is missing or invalid.";
   }
 
   return {
-    configured: true,
-    metadataStoreReady: true,
+    configured,
+    metadataStoreReady,
+    checks,
+    ...(reason ? { reason } : {}),
   };
 }
 
@@ -451,6 +501,41 @@ export async function deleteDurableMediaObject(
   }
 }
 
+async function assertDurableMediaObjectDeleted(
+  objectKey: string,
+): Promise<void> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const signed = signR2Request(
+    "GET",
+    objectKey,
+    sha256(""),
+  );
+
+  const response = await fetch(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+    cache: "no-store",
+  });
+
+  if (response.status === 404) {
+    return;
+  }
+
+  if (response.ok) {
+    await response.arrayBuffer();
+    throw new Error(
+      "R2 object still exists after DELETE.",
+    );
+  }
+
+  throw new Error(
+    `R2 post-delete verification failed with HTTP ${response.status}.`,
+  );
+}
+
 export async function verifyDurableMediaStorage(): Promise<{
   success: boolean;
   reason?: string;
@@ -465,6 +550,7 @@ export async function verifyDurableMediaStorage(): Promise<{
   }
 
   const redisHealth = await storage.health();
+
   if (!redisHealth.success) {
     return {
       success: false,
@@ -472,31 +558,120 @@ export async function verifyDurableMediaStorage(): Promise<{
     };
   }
 
-  const probeKey = `health-check/${crypto.randomUUID()}`;
+  const probeId = crypto.randomUUID();
+  const probeKey = `health-check/${probeId}`;
+  const redisProbeKey =
+    `${ASSET_KEY_PREFIX}health-check:${probeId}`;
+
+  const payload = Buffer.from(
+    `aios-media-storage-check:${probeId}`,
+  );
+
+  const redisProbeRecord = {
+    probeId,
+    payload: payload.toString("base64"),
+  };
+
+  let failureMessage: string | undefined;
+  const cleanupFailures: string[] = [];
 
   try {
+    // 1. R2 PUT
     await putObject(
       probeKey,
-      Buffer.from("aios-media-storage-check"),
+      payload,
       "text/plain",
     );
-    await deleteDurableMediaObject(probeKey);
-    return { success: true };
-  } catch (error) {
-    try {
-      await deleteDurableMediaObject(probeKey);
-    } catch {
-      // Best-effort cleanup of the isolated health-check object.
+
+    // 2. R2 GET
+    const stored = await readDurableMediaObject(
+      probeKey,
+    );
+
+    // 3. Verify actual object bytes
+    if (!Buffer.from(stored.body).equals(payload)) {
+      throw new Error(
+        "R2 storage round-trip verification failed: content mismatch.",
+      );
     }
 
+    // 4. Redis SET
+    await storage.set(
+      redisProbeKey,
+      redisProbeRecord,
+    );
+
+    // 5. Redis GET
+    const retrievedRecord =
+      await storage.get<typeof redisProbeRecord>(
+        redisProbeKey,
+      );
+
+    if (
+      !retrievedRecord ||
+      retrievedRecord.probeId !== probeId ||
+      retrievedRecord.payload !== redisProbeRecord.payload
+    ) {
+      throw new Error(
+        "Redis metadata round-trip verification failed.",
+      );
+    }
+  } catch (error) {
+    failureMessage =
+      error instanceof Error
+        ? error.message
+        : "Durable media storage verification failed.";
+  } finally {
+    // 6. Redis DELETE, followed by a real GET verification.
+    try {
+      await storage.delete(redisProbeKey);
+
+      const remainingRedisRecord =
+        await storage.get<typeof redisProbeRecord>(
+          redisProbeKey,
+        );
+
+      if (remainingRedisRecord !== null) {
+        throw new Error(
+          "Redis probe key still exists after DELETE.",
+        );
+      }
+    } catch (error) {
+      cleanupFailures.push(
+        error instanceof Error
+          ? `Redis cleanup or delete verification failed: ${error.message}`
+          : "Redis cleanup or delete verification failed.",
+      );
+    }
+
+    // 7. R2 DELETE, followed by a signed GET that must return HTTP 404.
+    try {
+      await deleteDurableMediaObject(probeKey);
+      await assertDurableMediaObjectDeleted(probeKey);
+    } catch (error) {
+      cleanupFailures.push(
+        error instanceof Error
+          ? `R2 cleanup or delete verification failed: ${error.message}`
+          : "R2 cleanup or delete verification failed.",
+      );
+    }
+  }
+
+  if (failureMessage || cleanupFailures.length > 0) {
     return {
       success: false,
-      reason:
-        error instanceof Error
-          ? error.message
-          : "R2 storage verification failed.",
+      reason: [
+        failureMessage,
+        ...cleanupFailures,
+      ]
+        .filter(Boolean)
+        .join(" "),
     };
   }
+
+  return {
+    success: true,
+  };
 }
 
 export async function verifyDurableStorageConnectivity(): Promise<{

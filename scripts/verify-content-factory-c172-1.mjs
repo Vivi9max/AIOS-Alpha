@@ -10,6 +10,8 @@ const requiredFiles = [
   "lib/content-factory/store.ts",
   "app/api/content-factory/projects/route.ts",
   "app/api/founder/content-factory/route.ts",
+  "app/api/founder/media-storage/route.ts",
+  "app/founder/media-storage/page.tsx",
   "proxy.ts",
   "lib/runtime/media/durable-storage.ts",
   "app/api/media/route.ts",
@@ -142,12 +144,23 @@ for (const file of requiredFiles) {
 
 const store = read("lib/content-factory/store.ts");
 const auth = read("lib/content-factory/auth.ts");
+
 const customerRoute = read(
   "app/api/content-factory/projects/route.ts",
 );
+
 const founderRoute = read(
   "app/api/founder/content-factory/route.ts",
 );
+
+const mediaStorageDiagnosticRoute = read(
+  "app/api/founder/media-storage/route.ts",
+);
+
+const mediaStorageDiagnosticPage = read(
+  "app/founder/media-storage/page.tsx",
+);
+
 const proxy = read("proxy.ts");
 
 let packageJson = {};
@@ -213,8 +226,10 @@ check(
   "public-routes-registered",
   proxy.includes('"/content-factory"') &&
     proxy.includes('"/api/content-factory/projects"') &&
-    proxy.includes('"/api/founder/content-factory"'),
-  "C172.1 routes are in the public routing allowlist.",
+    proxy.includes('"/api/founder/content-factory"') &&
+    proxy.includes('"/founder/media-storage"') &&
+    proxy.includes('"/api/founder/media-storage"'),
+  "C172.1 public and Founder routes are in the routing allowlist.",
 );
 
 check(
@@ -339,7 +354,7 @@ check(
     durableStorage.includes(
       "decoded.expiresAt <= Math.floor(Date.now() / 1000)",
     ) &&
-    durableStorage.includes("typeof decoded.principal !== \"string\"") &&
+    durableStorage.includes('typeof decoded.principal !== "string"') &&
     /return\s*\{\s*principal,\s*expiresAt:\s*decoded\.expiresAt/s.test(
       durableStorage,
     ),
@@ -547,6 +562,57 @@ check(
     durableStorage.includes("AWS4-HMAC-SHA256") &&
     durableStorage.includes("authorization"),
   "R2 operations use signed requests rather than public object URLs.",
+);
+
+check(
+  "media-storage-round-trip-verification",
+  durableStorage.includes("readDurableMediaObject") &&
+    durableStorage.includes("Buffer.from(stored.body).equals(payload)") &&
+    durableStorage.includes("storage.set(") &&
+    durableStorage.includes("storage.get<typeof redisProbeRecord>") &&
+    durableStorage.includes("storage.delete(redisProbeKey)") &&
+    durableStorage.includes("deleteDurableMediaObject(probeKey)"),
+  "Durable storage verifies R2 and Redis write, read, content integrity, and cleanup.",
+);
+
+check(
+  "media-storage-delete-readback-verification",
+  durableStorage.includes("remainingRedisRecord !== null") &&
+    durableStorage.includes("assertDurableMediaObjectDeleted(probeKey)") &&
+    durableStorage.includes("if (response.status === 404)") &&
+    durableStorage.includes("R2 object still exists after DELETE."),
+  "Redis deletion is confirmed by GET returning null and R2 deletion by GET returning HTTP 404.",
+);
+
+/**
+ * C172.1.5.2 Founder-only durable storage diagnostic checks.
+ */
+
+check(
+  "founder-media-storage-api-auth",
+  mediaStorageDiagnosticRoute.includes("isFounderConfigured()") &&
+    mediaStorageDiagnosticRoute.includes("isFounderRequest(request)") &&
+    mediaStorageDiagnosticRoute.includes("verifyDurableMediaStorage()") &&
+    mediaStorageDiagnosticRoute.includes("DURABLE_STORAGE_ROUND_TRIP_PASSED") &&
+    mediaStorageDiagnosticRoute.includes("DURABLE_STORAGE_ROUND_TRIP_FAILED"),
+  "Storage diagnostics require Founder authentication and execute real verification.",
+);
+
+check(
+  "founder-media-storage-page",
+  mediaStorageDiagnosticPage.includes('method: "POST"') &&
+    mediaStorageDiagnosticPage.includes("aios-founder-access-key") &&
+    mediaStorageDiagnosticPage.includes("/api/founder/media-storage") &&
+    mediaStorageDiagnosticPage.includes("r2RedisRoundTrip"),
+  "Founder diagnostic page supports the existing browser session and displays real verification results.",
+);
+
+check(
+  "founder-media-storage-no-sensitive-error",
+  !mediaStorageDiagnosticRoute.includes("verification.reason") &&
+    !mediaStorageDiagnosticRoute.includes("verification.error") &&
+    mediaStorageDiagnosticRoute.includes('"Cache-Control": "no-store, max-age=0"'),
+  "Diagnostic responses do not expose raw storage errors or sensitive details.",
 );
 
 for (const item of checks) {
