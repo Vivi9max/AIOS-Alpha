@@ -21,9 +21,28 @@ type Project = {
   aspectRatio: "9:16" | "16:9" | "1:1";
   language: "zh-CN" | "en" | "ja";
   budgetRange: string;
+  creativeBrief?: string;
   status: "draft" | "submitted";
   createdAt: number;
   updatedAt: number;
+};
+
+type ProductionReadiness = {
+  ready: boolean;
+  blockers: string[];
+  checkedAt?: string;
+  imageGeneration?: boolean;
+  voiceGeneration?: boolean;
+  sceneVideoAssembly?: boolean;
+  finalRender?: boolean;
+  nativeVideoGeneration?: boolean;
+  musicGeneration?: boolean;
+};
+
+type ReadinessState = {
+  status: "idle" | "loading" | "success" | "error";
+  readiness?: ProductionReadiness;
+  error?: string;
 };
 
 const initialForm = {
@@ -38,6 +57,7 @@ const initialForm = {
   aspectRatio: "9:16" as const,
   language: "zh-CN" as const,
   budgetRange: "待沟通",
+  creativeBrief: "",
 };
 
 const inputStyle: React.CSSProperties = {
@@ -257,6 +277,65 @@ export default function ContentFactoryPage() {
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
 
+  const [readiness, setReadiness] =
+    useState<ReadinessState>({
+      status: "idle",
+    });
+
+  const checkReadiness = useCallback(
+    async () => {
+      setReadiness({
+        status: "loading",
+      });
+
+      try {
+        const response = await fetch(
+          "/api/media",
+          {
+            cache: "no-store",
+          },
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.error || "生产就绪检测失败",
+          );
+        }
+
+        const readinessData =
+          (data.productionReadiness as
+            | ProductionReadiness
+            | undefined) ||
+          (data.data
+            ?.productionReadiness as
+            | ProductionReadiness
+            | undefined);
+
+        if (!readinessData) {
+          throw new Error(
+            "生产就绪检测未返回结果",
+          );
+        }
+
+        setReadiness({
+          status: "success",
+          readiness: readinessData,
+        });
+      } catch (err) {
+        setReadiness({
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "生产就绪检测失败",
+        });
+      }
+    },
+    [],
+  );
+
   const refresh = useCallback(
     async () => {
       setLoading(true);
@@ -295,6 +374,10 @@ export default function ContentFactoryPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    void checkReadiness();
+  }, [checkReadiness]);
 
   function update<
     K extends keyof typeof initialForm
@@ -392,6 +475,9 @@ export default function ContentFactoryPage() {
         project.businessType
           ? `行业：${project.businessType}`
           : "",
+        project.creativeBrief
+          ? `完整制作需求 / 补充说明：${project.creativeBrief}`
+          : "",
       ].filter(
         (part) => part.trim().length > 0,
       );
@@ -461,6 +547,24 @@ export default function ContentFactoryPage() {
       return;
     }
 
+    if (
+      readiness.status !== "success" ||
+      !readiness.readiness?.ready
+    ) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            readiness.status === "loading" ||
+            readiness.status === "idle"
+              ? "生产就绪状态未知，请先完成检测。"
+              : "生产就绪检查未通过，无法生成成片。",
+        },
+      }));
+      return;
+    }
+
     const confirmed = window.confirm(
       [
         "确认一键生成成片？",
@@ -495,6 +599,9 @@ export default function ContentFactoryPage() {
           : "",
         project.businessType
           ? `行业：${project.businessType}`
+          : "",
+        project.creativeBrief
+          ? `完整制作需求 / 补充说明：${project.creativeBrief}`
           : "",
       ].filter(
         (part) => part.trim().length > 0,
@@ -848,6 +955,44 @@ export default function ContentFactoryPage() {
               />
             </label>
 
+            <label
+              style={{
+                gridColumn: "1 / -1",
+              }}
+            >
+              <span style={labelStyle}>
+                完整制作需求 / 补充说明
+              </span>
+
+              <textarea
+                style={{
+                  ...inputStyle,
+                  minHeight: 160,
+                  resize: "vertical",
+                }}
+                value={form.creativeBrief}
+                maxLength={5000}
+                onChange={(event) =>
+                  update(
+                    "creativeBrief",
+                    event.target.value,
+                  )
+                }
+                placeholder="可直接粘贴完整制作需求或补充说明，例如：分镜要求、口播风格、镜头语言、字幕、音乐氛围、品牌调性、禁用元素等。"
+              />
+
+              <span
+                style={{
+                  display: "block",
+                  marginTop: 6,
+                  fontSize: 12,
+                  color: "#98a2b3",
+                }}
+              >
+                最多 5000 字。会同时带入制作规划与成片生成。
+              </span>
+            </label>
+
             <label>
               <span style={labelStyle}>
                 目标受众
@@ -1056,6 +1201,244 @@ export default function ContentFactoryPage() {
           </p>
         )}
 
+        <section
+          style={{
+            background: "#fff",
+            border: "1px solid #e4e7ec",
+            borderRadius: 18,
+            padding: 20,
+            marginBottom: 22,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              marginBottom: 12,
+            }}
+          >
+            <h2
+              style={{
+                fontSize: 20,
+                margin: 0,
+              }}
+            >
+              生产就绪状态
+            </h2>
+
+            <button
+              disabled={readiness.status === "loading"}
+              onClick={() => void checkReadiness()}
+              style={buttonStyle("secondary")}
+            >
+              {readiness.status === "loading"
+                ? "检测中…"
+                : "重新检测"}
+            </button>
+          </div>
+
+          <p
+            style={{
+              margin: "0 0 14px",
+              color: "#667085",
+              fontSize: 12,
+              lineHeight: 1.6,
+            }}
+          >
+            就绪检测只检查服务端配置与本地二进制可用性，
+            不会调用任何付费图片、视频、配音或音乐供应商。
+          </p>
+
+          {readiness.status === "loading" && (
+            <p
+              role="status"
+              style={{
+                margin: 0,
+                color: "#475467",
+                fontSize: 13,
+              }}
+            >
+              正在检测生产环境…
+            </p>
+          )}
+
+          {readiness.status === "error" && (
+            <p
+              role="alert"
+              style={{
+                margin: 0,
+                padding: 12,
+                borderRadius: 10,
+                background: "#fff1f0",
+                color: "#b42318",
+                fontSize: 13,
+              }}
+            >
+              {readiness.error ||
+                "生产就绪检测失败"}
+            </p>
+          )}
+
+          {readiness.status === "success" &&
+            readiness.readiness && (
+              <>
+                <p
+                  style={{
+                    margin: "0 0 12px",
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: readiness.readiness.ready
+                      ? "#ecfdf3"
+                      : "#fffaeb",
+                    color: readiness.readiness.ready
+                      ? "#027a48"
+                      : "#93370d",
+                    fontSize: 13,
+                    fontWeight: 650,
+                  }}
+                >
+                  {readiness.readiness.ready
+                    ? "生产环境已就绪，可以执行付费成片生成。"
+                    : "生产环境尚未就绪，成片生成已被禁用。"}
+                </p>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns:
+                      "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
+                    gap: 10,
+                  }}
+                >
+                  {[
+                    {
+                      label: "图片生成（OpenAI Images）",
+                      value:
+                        readiness.readiness
+                          .imageGeneration,
+                      required: true,
+                    },
+                    {
+                      label: "配音生成（OpenAI TTS）",
+                      value:
+                        readiness.readiness
+                          .voiceGeneration,
+                      required: true,
+                    },
+                    {
+                      label:
+                        "分镜视频合成（FFmpeg 由静帧合成）",
+                      value:
+                        readiness.readiness
+                          .sceneVideoAssembly,
+                      required: true,
+                    },
+                    {
+                      label: "最终成片渲染（FFmpeg）",
+                      value:
+                        readiness.readiness
+                          .finalRender,
+                      required: true,
+                    },
+                    {
+                      label:
+                        "原生 AI 视频生成（Google Veo，可选）",
+                      value:
+                        readiness.readiness
+                          .nativeVideoGeneration,
+                      required: false,
+                    },
+                    {
+                      label:
+                        "背景音乐（可选，未配置不影响生产）",
+                      value:
+                        readiness.readiness
+                          .musicGeneration,
+                      required: false,
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      style={{
+                        border: "1px solid #e4e7ec",
+                        borderRadius: 12,
+                        padding: 12,
+                        background: "#fafbfc",
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 6px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#344054",
+                        }}
+                      >
+                        {item.label}
+                      </p>
+
+                      <span
+                        style={{
+                          display: "inline-block",
+                          fontSize: 12,
+                          borderRadius: 20,
+                          padding: "3px 9px",
+                          background: item.value
+                            ? "#eff8ff"
+                            : "#f2f4f7",
+                          color: item.value
+                            ? "#175cd3"
+                            : "#475467",
+                        }}
+                      >
+                        {item.value
+                          ? "已配置"
+                          : item.required
+                            ? "未配置（必需）"
+                            : "未配置（可选）"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {Array.isArray(
+                  readiness.readiness.blockers,
+                ) &&
+                  readiness.readiness.blockers
+                    .length > 0 && (
+                    <ul
+                      style={{
+                        margin: "12px 0 0",
+                        padding:
+                          "10px 12px 10px 26px",
+                        background: "#fff1f0",
+                        borderRadius: 10,
+                        color: "#b42318",
+                        fontSize: 12,
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      {readiness.readiness.blockers.map(
+                        (
+                          blocker: string,
+                          index: number,
+                        ) => (
+                          <li
+                            key={`readiness-blocker-${index}`}
+                          >
+                            {blocker}
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                  )}
+              </>
+            )}
+        </section>
+
         <section>
           <div
             style={{
@@ -1234,7 +1617,9 @@ export default function ContentFactoryPage() {
                       <button
                         disabled={
                           renders[project.id]?.status ===
-                          "loading"
+                            "loading" ||
+                          readiness.status !== "success" ||
+                          !readiness.readiness?.ready
                         }
                         onClick={() =>
                           void renderProject(project)
@@ -1242,12 +1627,28 @@ export default function ContentFactoryPage() {
                         style={{
                           ...buttonStyle("primary"),
                           padding: "7px 11px",
+                          opacity:
+                            readiness.status ===
+                              "success" &&
+                            readiness.readiness?.ready
+                              ? 1
+                              : 0.55,
+                          cursor:
+                            readiness.status ===
+                              "success" &&
+                            readiness.readiness?.ready
+                              ? "pointer"
+                              : "not-allowed",
                         }}
                       >
                         {renders[project.id]?.status ===
                         "loading"
                           ? "生成成片中…"
-                          : "一键生成成片"}
+                          : readiness.status !== "success"
+                            ? "生产就绪检测中…"
+                            : !readiness.readiness?.ready
+                              ? "生产环境未就绪"
+                              : "一键生成成片"}
                       </button>
 
                       <button

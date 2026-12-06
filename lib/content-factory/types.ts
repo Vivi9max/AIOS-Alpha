@@ -24,6 +24,7 @@ export interface ContentFactoryProjectInput {
   aspectRatio: ContentFactoryAspectRatio;
   language: ContentFactoryLanguage;
   budgetRange: string;
+  creativeBrief: string;
 }
 
 export interface ContentFactoryProject

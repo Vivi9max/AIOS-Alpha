@@ -8,6 +8,10 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  createRequire,
+} from "node:module";
+
+import {
   AIOS_USER_COOKIE,
   resolveAlphaIdentity,
 } from "@/lib/auth/identity";
@@ -438,6 +442,186 @@ function storageUnavailableResponse(
       metadata: "upstash-redis",
       ready: false,
     },
+  };
+}
+
+interface ProductionReadinessCapability {
+  ready: boolean;
+  configured: boolean;
+  description: string;
+}
+
+interface ProductionReadinessReport {
+  ready: boolean;
+  blockers: string[];
+  checkedAt: number;
+  imageGeneration: ProductionReadinessCapability;
+  voiceGeneration: ProductionReadinessCapability;
+  sceneVideoAssembly: ProductionReadinessCapability;
+  finalRender: ProductionReadinessCapability;
+  nativeVideoGeneration: ProductionReadinessCapability;
+  musicGeneration: ProductionReadinessCapability;
+}
+
+function resolveFfmpegBinaryPath(): string | null {
+  try {
+    const requireFromHere = createRequire(
+      path.join(process.cwd(), "package.json"),
+    );
+
+    const resolved =
+      requireFromHere("ffmpeg-static") as unknown;
+
+    if (typeof resolved !== "string") {
+      return null;
+    }
+
+    const trimmed = resolved.trim();
+
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+async function inspectFfmpegBinary(): Promise<{
+  available: boolean;
+  path: string | null;
+  reason?: string;
+}> {
+  const binaryPath = resolveFfmpegBinaryPath();
+
+  if (!binaryPath) {
+    return {
+      available: false,
+      path: null,
+      reason:
+        "ffmpeg-static binary path could not be resolved from the installed package.",
+    };
+  }
+
+  try {
+    await fs.access(binaryPath, fs.constants.X_OK);
+    return {
+      available: true,
+      path: binaryPath,
+    };
+  } catch {
+    try {
+      await fs.access(binaryPath, fs.constants.F_OK);
+      return {
+        available: false,
+        path: binaryPath,
+        reason:
+          "ffmpeg-static binary exists but is not executable on this runtime.",
+      };
+    } catch {
+      return {
+        available: false,
+        path: binaryPath,
+        reason:
+          "ffmpeg-static binary path is not accessible from this runtime filesystem.",
+      };
+    }
+  }
+}
+
+async function inspectProductionReadiness(): Promise<ProductionReadinessReport> {
+  const openaiConfigured = Boolean(
+    process.env.OPENAI_API_KEY &&
+      process.env.OPENAI_API_KEY.trim(),
+  );
+
+  const ffmpeg = await inspectFfmpegBinary();
+
+  const googleConfigured = isGoogleVideoConfigured();
+
+  const blockers: string[] = [];
+
+  if (!openaiConfigured) {
+    blockers.push(
+      "未检测到 OPENAI_API_KEY。图像生成与配音（OpenAI Images / OpenAI TTS）需要该配置。",
+    );
+  }
+
+  if (!ffmpeg.available) {
+    blockers.push(
+      ffmpeg.reason ||
+        "未检测到可用的 ffmpeg-static 可执行文件，场景视频合成与最终成片渲染需要该二进制。",
+    );
+  }
+
+  const imageGeneration: ProductionReadinessCapability = {
+    ready: openaiConfigured,
+    configured: openaiConfigured,
+    description: openaiConfigured
+      ? "OpenAI Images 适配器已配置，可在授权后生成场景静帧。"
+      : "OpenAI Images 适配器未配置 OPENAI_API_KEY，无法生成场景静帧。",
+  };
+
+  const voiceGeneration: ProductionReadinessCapability = {
+    ready: openaiConfigured,
+    configured: openaiConfigured,
+    description: openaiConfigured
+      ? "OpenAI TTS 适配器已配置，可在授权后生成旁白音频。"
+      : "OpenAI TTS 适配器未配置 OPENAI_API_KEY，无法生成旁白音频。",
+  };
+
+  const sceneVideoAssembly: ProductionReadinessCapability = {
+    ready: openaiConfigured && ffmpeg.available,
+    configured: openaiConfigured && ffmpeg.available,
+    description:
+      openaiConfigured && ffmpeg.available
+        ? "场景 MP4 片段由生成的静帧通过 FFmpeg 合成（非原生 AI 运动视频）。"
+        : "场景视频合成需要 OpenAI 图像生成与 FFmpeg 同时可用。",
+  };
+
+  const finalRender: ProductionReadinessCapability = {
+    ready: ffmpeg.available,
+    configured: ffmpeg.available,
+    description: ffmpeg.available
+      ? "最终 MP4 渲染由 lib/runtime/media/render.ts 通过 FFmpeg 实现。"
+      : "最终 MP4 渲染需要可用的 ffmpeg-static 可执行文件。",
+  };
+
+  const nativeVideoGeneration: ProductionReadinessCapability = {
+    ready: googleConfigured,
+    configured: googleConfigured,
+    description: googleConfigured
+      ? "Google Veo 已配置，可用于原生 AI 视频生成（可选）。"
+      : "Google Veo 未配置 GEMINI_API_KEY。原生 AI 视频生成是可选项，不影响 Composer 生产流程。",
+  };
+
+  const musicGeneration: ProductionReadinessCapability = {
+    ready: false,
+    configured: false,
+    description:
+      "当前未配置音乐适配器。音乐为可选能力，不会阻断 Composer 生产流程，成片将不包含背景音乐。",
+  };
+
+  return {
+    ready: blockers.length === 0,
+    blockers,
+    checkedAt: Date.now(),
+    imageGeneration,
+    voiceGeneration,
+    sceneVideoAssembly,
+    finalRender,
+    nativeVideoGeneration,
+    musicGeneration,
+  };
+}
+
+function productionNotReadyResponse(
+  readiness: ProductionReadinessReport,
+): Record<string, unknown> {
+  return {
+    success: false,
+    code: "MEDIA_PRODUCTION_NOT_READY",
+    content:
+      "AIOS Media production is not ready. No paid media provider was invoked.",
+    blockers: readiness.blockers,
+    productionReadiness: readiness,
   };
 }
 
@@ -2331,6 +2515,9 @@ export async function GET(
   const generationRoutes =
     getMediaGenerationRoutes();
 
+  const productionReadiness =
+    await inspectProductionReadiness();
+
   const response =
     jsonResponse(
       {
@@ -2359,25 +2546,19 @@ export async function GET(
             true,
 
           openaiImage:
-            Boolean(
-              process.env.OPENAI_API_KEY,
-            ),
+            productionReadiness.imageGeneration.configured,
 
           openaiVoice:
-            Boolean(
-              process.env.OPENAI_API_KEY,
-            ),
+            productionReadiness.voiceGeneration.configured,
 
           sceneVideo:
-            Boolean(
-              process.env.OPENAI_API_KEY,
-            ),
+            productionReadiness.sceneVideoAssembly.configured,
 
           ffmpeg:
-            true,
+            productionReadiness.finalRender.configured,
 
           oneClickVideo:
-            true,
+            productionReadiness.ready,
 
           directProviderVideo:
             googleConfigured,
@@ -2391,6 +2572,8 @@ export async function GET(
           automaticFallback:
             true,
         },
+
+        productionReadiness,
 
         generationRouter: {
           enabled:
@@ -2687,6 +2870,29 @@ export async function POST(
     }
 
     if (isPaidMediaOperation(operation)) {
+      const readiness =
+        await inspectProductionReadiness();
+
+      if (!readiness.ready) {
+        const notReadyResponse =
+          applyIdentityCookie(
+            jsonResponse(
+              productionNotReadyResponse(
+                readiness,
+              ),
+              503,
+            ),
+            identity.userId,
+          );
+
+        return mediaSession.cookieValue
+          ? setMediaSessionCookie(
+              notReadyResponse,
+              mediaSession.cookieValue,
+            )
+          : notReadyResponse;
+      }
+
       const storageCheck =
         await verifyDurableStorageConnectivity();
 

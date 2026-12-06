@@ -100,6 +100,9 @@ function parseInput(
   const budgetRange =
     cleanText(data.budgetRange, 100, "To be discussed");
 
+  const creativeBrief =
+    cleanText(data.creativeBrief, 5000, "");
+
   const duration =
     Number(data.durationSeconds);
 
@@ -126,6 +129,7 @@ function parseInput(
     audience === null ||
     style === null ||
     budgetRange === null ||
+    creativeBrief === null ||
     ![15, 30, 45, 60].includes(duration) ||
     !["9:16", "16:9", "1:1"].includes(
       String(aspectRatio),
@@ -154,6 +158,7 @@ function parseInput(
       language:
         language as "zh-CN" | "en" | "ja",
       budgetRange,
+      creativeBrief,
     },
     status,
   };

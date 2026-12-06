@@ -50,6 +50,62 @@ export interface FFmpegCommandPlan {
   warnings: string[];
 }
 
+export interface MediaRenderReadiness {
+  ready: boolean;
+
+  blockers: string[];
+
+  checkedAt: number;
+
+  ffmpegAvailable: boolean;
+}
+
+/**
+ * Inspect whether the server-side MP4 render
+ * pipeline can run.
+ *
+ * This performs a local filesystem inspection of
+ * the ffmpeg-static binary only. It never invokes
+ * a paid media provider.
+ */
+export function inspectMediaRenderReadiness(
+  options: MediaRenderOptions = {},
+): MediaRenderReadiness {
+  const blockers: string[] = [];
+
+  let ffmpegAvailable = false;
+
+  try {
+    const executable =
+      resolveFFmpegPath(
+        options.ffmpegPathOverride,
+      );
+
+    fs.accessSync(
+      executable,
+      fs.constants.X_OK,
+    );
+
+    ffmpegAvailable = true;
+  } catch {
+    blockers.push(
+      "服务端 FFmpeg 渲染二进制不可用，无法合成最终成片。",
+    );
+  }
+
+  return {
+    ready:
+      ffmpegAvailable,
+
+    blockers,
+
+    checkedAt:
+      Date.now(),
+
+    ffmpegAvailable,
+  };
+}
+
 export interface MediaRenderRuntimeResult {
   success: boolean;
 

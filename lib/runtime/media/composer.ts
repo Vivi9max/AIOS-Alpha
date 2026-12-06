@@ -649,7 +649,7 @@ function buildRenderPlan(
     )
   ) {
     warnings.push(
-      "One or more voice assets are not ready and require a configured TTS provider.",
+      "Narration is generated during authorized production through the configured OpenAI TTS adapter; no voice audio has been generated yet.",
     );
   }
 
@@ -661,12 +661,12 @@ function buildRenderPlan(
     )
   ) {
     warnings.push(
-      "One or more music assets are not ready and require a configured music provider.",
+      "Music is optional and is currently omitted until a music adapter is configured; missing music does not block production.",
     );
   }
 
   warnings.push(
-    "Final MP4 generation requires the server-side render adapter.",
+    "Final MP4 rendering is performed by the existing server-side render adapter (lib/runtime/media/render.ts) after visual and audio assets are generated.",
   );
 
   return {
@@ -825,7 +825,7 @@ export function createOneClickVideoPlan(
       videoPlan.provider ===
       "external"
         ? [
-            "Video generation provider is not configured at composition level; generated scene assets must be supplied by a concrete adapter.",
+            "Native AI motion video generation is not configured; the current Composer path assembles scene motion clips from generated still images using FFmpeg.",
           ]
         : []
     ),
