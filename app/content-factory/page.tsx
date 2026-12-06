@@ -83,6 +83,120 @@ type PlanState = {
   error?: string;
 };
 
+type RenderAsset = {
+  url?: string;
+  assetUrl?: string;
+  type?: string;
+  kind?: string;
+  mimeType?: string;
+  [key: string]: unknown;
+};
+
+type RenderState = {
+  status: "idle" | "loading" | "success" | "error";
+  videoUrl?: string;
+  error?: string;
+};
+
+function extractVideoAssetUrl(
+  data: Record<string, unknown>,
+): string {
+  const candidates: unknown[] = [];
+  const visited = new Set<object>();
+
+  const collect = (value: unknown) => {
+    if (!value || typeof value !== "object") {
+      return;
+    }
+
+    if (visited.has(value)) {
+      return;
+    }
+
+    visited.add(value);
+
+    if (Array.isArray(value)) {
+      value.forEach(collect);
+      return;
+    }
+
+    const record = value as Record<string, unknown>;
+    candidates.push(record);
+
+    const nestedKeys = [
+      "assets",
+      "outputs",
+      "data",
+      "result",
+      "render",
+      "outputAsset",
+      "asset",
+    ];
+
+    for (const key of nestedKeys) {
+      collect(record[key]);
+    }
+  };
+
+  collect(data);
+
+  for (const candidate of candidates) {
+    if (
+      typeof candidate !== "object" ||
+      candidate === null ||
+      Array.isArray(candidate)
+    ) {
+      continue;
+    }
+
+    const record = candidate as RenderAsset;
+
+    const kind = String(
+      record.type ||
+      record.kind ||
+      record.mimeType ||
+      "",
+    ).toLowerCase();
+
+    const isVideo =
+      kind.includes("video") ||
+      kind.includes("mp4") ||
+      kind.includes("webm");
+
+    const rawUrl =
+      typeof record.url === "string"
+        ? record.url
+        : typeof record.assetUrl === "string"
+          ? record.assetUrl
+          : "";
+
+    if (!isVideo || !rawUrl || typeof window === "undefined") {
+      continue;
+    }
+
+    try {
+      const parsed = new URL(
+        rawUrl,
+        window.location.origin,
+      );
+
+      if (
+        parsed.origin !== window.location.origin ||
+        parsed.pathname !== "/api/media" ||
+        !parsed.searchParams.get("assetId")
+      ) {
+        continue;
+      }
+
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      continue;
+    }
+  }
+
+  return "";
+}
+
 function extractScenes(
   plan: ProductionPlan | undefined,
 ): StoryboardScene[] {
@@ -139,6 +253,9 @@ export default function ContentFactoryPage() {
 
   const [plans, setPlans] =
     useState<Record<string, PlanState>>({});
+
+  const [renders, setRenders] =
+    useState<Record<string, RenderState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -332,6 +449,119 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "制作规划生成失败",
+        },
+      }));
+    }
+  }
+
+  async function renderProject(
+    project: Project,
+  ) {
+    if (renders[project.id]?.status === "loading") {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      [
+        "确认一键生成成片？",
+        "",
+        "此操作会调用已配置的真实媒体供应商生成素材并渲染最终视频。",
+        "已配置的媒体供应商可能会按实际使用量收费。",
+        "实际费用由供应商决定，AIOS 不会伪造或承诺任何价格估算。",
+        "",
+        "点击“确定”表示你授权本次付费生成。",
+      ].join("\n"),
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setRenders((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const promptParts = [
+        project.productDescription,
+        project.audience
+          ? `目标受众：${project.audience}`
+          : "",
+        project.goal
+          ? `视频目标：${project.goal}`
+          : "",
+        project.businessType
+          ? `行业：${project.businessType}`
+          : "",
+      ].filter(
+        (part) => part.trim().length > 0,
+      );
+
+      const response = await fetch(
+        "/api/media",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            operation: "render",
+            paidConsent: true,
+            prompt: promptParts.join("\n"),
+            title: project.title,
+            description:
+              project.productDescription,
+            language: project.language,
+            aspectRatio: project.aspectRatio,
+            targetPlatform: project.platform,
+            durationSeconds:
+              project.durationSeconds,
+            style: project.style,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error ||
+            (data.code ===
+            "MEDIA_PAID_CONSENT_REQUIRED"
+              ? "需要明确授权付费生成后才能继续。"
+              : "成片生成失败"),
+        );
+      }
+
+      const videoUrl = extractVideoAssetUrl(
+        data as Record<string, unknown>,
+      );
+
+      if (!videoUrl) {
+        throw new Error(
+          "成片生成未返回可用的持久化视频资产。",
+        );
+      }
+
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          videoUrl,
+        },
+      }));
+    } catch (err) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "成片生成失败",
         },
       }));
     }
@@ -1002,6 +1232,25 @@ export default function ContentFactoryPage() {
                       </button>
 
                       <button
+                        disabled={
+                          renders[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void renderProject(project)
+                        }
+                        style={{
+                          ...buttonStyle("primary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {renders[project.id]?.status ===
+                        "loading"
+                          ? "生成成片中…"
+                          : "一键生成成片"}
+                      </button>
+
+                      <button
                         onClick={() =>
                           void removeProject(project.id)
                         }
@@ -1048,6 +1297,99 @@ export default function ContentFactoryPage() {
                       {plans[project.id]?.error ||
                         "制作规划生成失败"}
                     </p>
+                  )}
+
+                  {renders[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在调用媒体供应商生成素材并渲染成片，请稍候…
+                    </p>
+                  )}
+
+                  {renders[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {renders[project.id]?.error ||
+                        "成片生成失败"}
+                    </p>
+                  )}
+
+                  {renders[project.id]?.status ===
+                    "success" &&
+                    renders[project.id]?.videoUrl && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 8px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#344054",
+                        }}
+                      >
+                        成片已生成
+                      </p>
+
+                      <video
+                        controls
+                        preload="metadata"
+                        src={
+                          renders[project.id]?.videoUrl
+                        }
+                        style={{
+                          width: "100%",
+                          borderRadius: 12,
+                          background: "#000",
+                        }}
+                      />
+
+                      <a
+                        href={
+                          renders[project.id]?.videoUrl
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          display: "inline-block",
+                          marginTop: 10,
+                          padding: "7px 11px",
+                          borderRadius: 10,
+                          background: "#f2f4f7",
+                          color: "#344054",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          textDecoration: "none",
+                        }}
+                      >
+                        下载成片
+                      </a>
+                    </div>
                   )}
 
                   {plans[project.id]?.status ===
@@ -1313,7 +1655,9 @@ export default function ContentFactoryPage() {
             lineHeight: 1.6,
           }}
         >
-          C172.1 · Project Foundation.
+          C172.2.1 · Secure One-Click Video Production.
+          一键生成成片需要你明确确认后才会调用付费媒体供应商；
+          实际费用由供应商决定，AIOS 不提供价格估算。
           项目使用本浏览器匿名会话标识归属；
           清除 Cookie 或更换浏览器可能无法找回原项目。
           正式账户与多设备同步尚未包含。
