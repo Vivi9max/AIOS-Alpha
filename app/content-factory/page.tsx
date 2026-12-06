@@ -102,36 +102,39 @@ function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
   const candidates: unknown[] = [];
+  const visited = new Set<object>();
 
   const collect = (value: unknown) => {
-    if (!value) {
+    if (!value || typeof value !== "object") {
       return;
     }
+
+    if (visited.has(value)) {
+      return;
+    }
+
+    visited.add(value);
 
     if (Array.isArray(value)) {
       value.forEach(collect);
       return;
     }
 
-    if (typeof value === "object") {
-      const record = value as Record<string, unknown>;
-      candidates.push(record);
+    const record = value as Record<string, unknown>;
+    candidates.push(record);
 
-      if (Array.isArray(record.assets)) {
-        record.assets.forEach(collect);
-      }
+    const nestedKeys = [
+      "assets",
+      "outputs",
+      "data",
+      "result",
+      "render",
+      "outputAsset",
+      "asset",
+    ];
 
-      if (Array.isArray(record.outputs)) {
-        record.outputs.forEach(collect);
-      }
-
-      if (record.data) {
-        collect(record.data);
-      }
-
-      if (record.result) {
-        collect(record.result);
-      }
+    for (const key of nestedKeys) {
+      collect(record[key]);
     }
   };
 
@@ -140,7 +143,8 @@ function extractVideoAssetUrl(
   for (const candidate of candidates) {
     if (
       typeof candidate !== "object" ||
-      candidate === null
+      candidate === null ||
+      Array.isArray(candidate)
     ) {
       continue;
     }
@@ -148,7 +152,10 @@ function extractVideoAssetUrl(
     const record = candidate as RenderAsset;
 
     const kind = String(
-      record.type || record.kind || record.mimeType || "",
+      record.type ||
+      record.kind ||
+      record.mimeType ||
+      "",
     ).toLowerCase();
 
     const isVideo =
@@ -163,12 +170,27 @@ function extractVideoAssetUrl(
           ? record.assetUrl
           : "";
 
-    if (
-      isVideo &&
-      rawUrl &&
-      /^https?:\/\//i.test(rawUrl)
-    ) {
-      return rawUrl;
+    if (!isVideo || !rawUrl || typeof window === "undefined") {
+      continue;
+    }
+
+    try {
+      const parsed = new URL(
+        rawUrl,
+        window.location.origin,
+      );
+
+      if (
+        parsed.origin !== window.location.origin ||
+        parsed.pathname !== "/api/media" ||
+        !parsed.searchParams.get("assetId")
+      ) {
+        continue;
+      }
+
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      continue;
     }
   }
 
