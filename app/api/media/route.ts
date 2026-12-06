@@ -161,6 +161,8 @@ interface MediaRequestBody {
   provider?: unknown;
 
   model?: unknown;
+
+  paidConsent?: unknown;
 }
 
 function jsonResponse(
@@ -1587,7 +1589,7 @@ async function executeComposerPipeline(
   ) {
     const partialPersistence =
       await persistMediaAssets(
-        userId,
+        mediaPrincipal,
         generation.assets,
         initialProject.project.id,
       );
@@ -1734,7 +1736,7 @@ async function executeComposerPipeline(
 
   const generationPersistence =
     await persistMediaAssets(
-      userId,
+      mediaPrincipal,
       generation.assets,
       initialProject.project.id,
     );
@@ -1827,7 +1829,7 @@ async function executeComposerPipeline(
 
   if (render.success && render.outputPath && render.result.outputAsset) {
     const outputPersistence = await persistMediaAssets(
-      userId,
+      mediaPrincipal,
       [render.result.outputAsset],
       initialProject.project.id,
     );
@@ -2645,7 +2647,45 @@ export async function POST(
 
     const mediaSession =
       await resolveMediaPrincipal(request);
-    
+
+    if (
+      isPaidMediaOperation(operation) &&
+      body.paidConsent !== true
+    ) {
+      const consentResponse =
+        applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "MEDIA_PAID_CONSENT_REQUIRED",
+              content:
+                locale === "zh-CN"
+                  ? "此操作会生成真实媒体并渲染最终视频，可能产生由媒体服务商决定的费用。请明确确认后再继续。"
+                  : locale === "ja"
+                    ? "この操作は実際のメディアを生成し、最終動画をレンダリングします。メディアプロバイダーにより費用が発生する場合があります。明示的に確認してから続行してください。"
+                    : "This operation generates real media and renders a final video, and configured media providers may charge for generation. Please explicitly confirm before continuing.",
+              operation,
+              userId: identity.userId,
+              runtime: APP_CONFIG.runtimeId,
+              runtimeStage: APP_CONFIG.stage,
+              runtimeVersion: APP_CONFIG.version,
+              runtimeRelease: APP_CONFIG.release,
+              latencyMs: Date.now() - startedAt,
+              timestamp: Date.now(),
+            },
+            403,
+          ),
+          identity.userId,
+        );
+
+      return mediaSession.cookieValue
+        ? setMediaSessionCookie(
+            consentResponse,
+            mediaSession.cookieValue,
+          )
+        : consentResponse;
+    }
+
     if (isPaidMediaOperation(operation)) {
       const storageCheck =
         await verifyDurableStorageConnectivity();
