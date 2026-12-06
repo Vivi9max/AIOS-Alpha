@@ -83,6 +83,268 @@ type PlanState = {
   error?: string;
 };
 
+type RenderState = {
+  status: "idle" | "loading" | "success" | "error";
+  videoUrl?: string;
+  error?: string;
+};
+
+function isPlainObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
+
+function hasValidVideoType(
+  value: unknown,
+): boolean {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+
+  const candidates = [
+    value.mimeType,
+    value.mime,
+    value.contentType,
+    value.type,
+    value.mediaType,
+  ];
+
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === "string" &&
+      candidate.trim().toLowerCase().startsWith("video/")
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function normalizePersistedVideoUrl(
+  rawUrl: unknown,
+  rawType: unknown,
+): string | null {
+  if (typeof rawUrl !== "string") {
+    return null;
+  }
+
+  const trimmed = rawUrl.trim();
+
+  if (trimmed.length === 0) {
+    return null;
+  }
+
+  if (trimmed.startsWith("//")) {
+    return null;
+  }
+
+  if (
+    trimmed.startsWith("file:") ||
+    trimmed.startsWith("blob:") ||
+    trimmed.startsWith("data:")
+  ) {
+    return null;
+  }
+
+  if (
+    trimmed.startsWith("/tmp/") ||
+    trimmed.startsWith("/var/") ||
+    trimmed.startsWith("/private/") ||
+    trimmed.startsWith("C:\\") ||
+    trimmed.startsWith("c:\\")
+  ) {
+    return null;
+  }
+
+  let parsed: URL;
+
+  if (trimmed.startsWith("/")) {
+    const origin =
+      typeof window !== "undefined" &&
+      window.location &&
+      typeof window.location.origin === "string"
+        ? window.location.origin
+        : "http://localhost";
+
+    try {
+      parsed = new URL(trimmed, origin);
+    } catch {
+      return null;
+    }
+  } else {
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+
+    if (
+      typeof window !== "undefined" &&
+      window.location &&
+      typeof window.location.origin === "string" &&
+      parsed.origin !== window.location.origin
+    ) {
+      return null;
+    }
+  }
+
+  if (parsed.pathname !== "/api/media") {
+    return null;
+  }
+
+  const assetId = parsed.searchParams.get("assetId");
+
+  if (
+    typeof assetId !== "string" ||
+    assetId.trim().length === 0
+  ) {
+    return null;
+  }
+
+  if (!hasValidVideoType(rawType)) {
+    return null;
+  }
+
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+function extractVideoAssetUrl(
+  payload: unknown,
+): string | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const candidates: Array<{
+    url: unknown;
+    type: unknown;
+  }> = [];
+
+  const collectFromAsset = (
+    asset: unknown,
+  ): void => {
+    if (!isPlainObject(asset)) {
+      return;
+    }
+
+    candidates.push({
+      url:
+        asset.url ??
+        asset.href ??
+        asset.src ??
+        asset.assetUrl,
+      type: asset,
+    });
+  };
+
+  const render = payload.render;
+
+  if (isPlainObject(render)) {
+    collectFromAsset(render.outputAsset);
+
+    const renderResult = render.result;
+
+    if (isPlainObject(renderResult)) {
+      collectFromAsset(renderResult.outputAsset);
+
+      const renderResultOutput =
+        renderResult.output;
+
+      if (isPlainObject(renderResultOutput)) {
+        collectFromAsset(
+          renderResultOutput.outputAsset,
+        );
+        collectFromAsset(renderResultOutput.asset);
+      }
+
+      const renderResultData =
+        renderResult.data;
+
+      if (isPlainObject(renderResultData)) {
+        collectFromAsset(
+          renderResultData.outputAsset,
+        );
+        collectFromAsset(renderResultData.asset);
+      }
+    }
+
+    const renderOutput = render.output;
+
+    if (isPlainObject(renderOutput)) {
+      collectFromAsset(renderOutput.outputAsset);
+      collectFromAsset(renderOutput.asset);
+    }
+
+    const renderData = render.data;
+
+    if (isPlainObject(renderData)) {
+      collectFromAsset(renderData.outputAsset);
+      collectFromAsset(renderData.asset);
+    }
+  }
+
+  const result = payload.result;
+
+  if (isPlainObject(result)) {
+    collectFromAsset(result.outputAsset);
+
+    const resultOutput = result.output;
+
+    if (isPlainObject(resultOutput)) {
+      collectFromAsset(resultOutput.outputAsset);
+      collectFromAsset(resultOutput.asset);
+    }
+
+    const resultData = result.data;
+
+    if (isPlainObject(resultData)) {
+      collectFromAsset(resultData.outputAsset);
+      collectFromAsset(resultData.asset);
+    }
+  }
+
+  const data = payload.data;
+
+  if (isPlainObject(data)) {
+    collectFromAsset(data.outputAsset);
+
+    const dataOutput = data.output;
+
+    if (isPlainObject(dataOutput)) {
+      collectFromAsset(dataOutput.outputAsset);
+      collectFromAsset(dataOutput.asset);
+    }
+
+    const dataResult = data.result;
+
+    if (isPlainObject(dataResult)) {
+      collectFromAsset(dataResult.outputAsset);
+      collectFromAsset(dataResult.asset);
+    }
+  }
+
+  collectFromAsset(payload.outputAsset);
+
+  for (const candidate of candidates) {
+    const normalized = normalizePersistedVideoUrl(
+      candidate.url,
+      candidate.type,
+    );
+
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  return null;
+}
+
 function extractScenes(
   plan: ProductionPlan | undefined,
 ): StoryboardScene[] {
@@ -139,6 +401,12 @@ export default function ContentFactoryPage() {
 
   const [plans, setPlans] =
     useState<Record<string, PlanState>>({});
+
+  const [renders, setRenders] =
+    useState<Record<string, RenderState>>({});
+
+  const [paidConsent, setPaidConsent] =
+    useState<Record<string, boolean>>({});
 
   const refresh = useCallback(
     async () => {
@@ -332,6 +600,89 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "制作规划生成失败",
+        },
+      }));
+    }
+  }
+
+  async function renderProject(
+    project: Project,
+  ) {
+    if (renders[project.id]?.status === "loading") {
+      return;
+    }
+
+    if (paidConsent[project.id] !== true) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            "请先确认本次渲染会产生付费媒体调用，并勾选付费确认。",
+        },
+      }));
+      return;
+    }
+
+    setRenders((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch("/api/media", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          operation: "render",
+          projectId: project.id,
+          title: project.title,
+          description: project.productDescription,
+          language: project.language,
+          aspectRatio: project.aspectRatio,
+          targetPlatform: project.platform,
+          durationSeconds: project.durationSeconds,
+          style: project.style,
+          paidConsent: true,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error || "视频渲染失败",
+        );
+      }
+
+      const videoUrl = extractVideoAssetUrl(data);
+
+      if (!videoUrl) {
+        throw new Error(
+          "未找到有效的持久化视频资产，请稍后重试或联系支持。",
+        );
+      }
+
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          videoUrl,
+        },
+      }));
+    } catch (err) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "视频渲染失败",
         },
       }));
     }
@@ -1002,6 +1353,25 @@ export default function ContentFactoryPage() {
                       </button>
 
                       <button
+                        disabled={
+                          renders[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void renderProject(project)
+                        }
+                        style={{
+                          ...buttonStyle("primary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {renders[project.id]?.status ===
+                        "loading"
+                          ? "渲染中…"
+                          : "生成视频"}
+                      </button>
+
+                      <button
                         onClick={() =>
                           void removeProject(project.id)
                         }
@@ -1014,6 +1384,160 @@ export default function ContentFactoryPage() {
                       </button>
                     </div>
                   </div>
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 8,
+                      marginTop: 12,
+                      padding: 10,
+                      borderRadius: 10,
+                      background: "#fffaeb",
+                      color: "#93370d",
+                      fontSize: 12,
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={
+                        paidConsent[project.id] === true
+                      }
+                      onChange={(event) => {
+                        const checked =
+                          event.target.checked;
+
+                        setPaidConsent((current) => ({
+                          ...current,
+                          [project.id]: checked,
+                        }));
+                      }}
+                      style={{
+                        marginTop: 2,
+                      }}
+                    />
+
+                    <span>
+                      我确认点击“生成视频”将触发付费媒体渲染调用，
+                      并同意本次消耗。渲染结果将保存为持久化视频资产。
+                    </span>
+                  </label>
+
+                  {renders[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在渲染视频，请稍候…
+                    </p>
+                  )}
+
+                  {renders[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {renders[project.id]?.error ||
+                        "视频渲染失败"}
+                    </p>
+                  )}
+
+                  {renders[project.id]?.status ===
+                    "success" &&
+                    renders[project.id]?.videoUrl && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 10px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#182230",
+                        }}
+                      >
+                        渲染完成
+                      </p>
+
+                      <video
+                        controls
+                        preload="metadata"
+                        src={
+                          renders[project.id]?.videoUrl
+                        }
+                        style={{
+                          width: "100%",
+                          maxHeight: 420,
+                          borderRadius: 12,
+                          background: "#000",
+                        }}
+                      />
+
+                      <div
+                        style={{
+                          marginTop: 10,
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 8,
+                        }}
+                      >
+                        <a
+                          href={
+                            renders[project.id]?.videoUrl
+                          }
+                          download
+                          style={{
+                            ...buttonStyle("primary"),
+                            display: "inline-flex",
+                            alignItems: "center",
+                            textDecoration: "none",
+                            padding: "8px 12px",
+                          }}
+                        >
+                          下载视频
+                        </a>
+
+                        <a
+                          href={
+                            renders[project.id]?.videoUrl
+                          }
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            ...buttonStyle("secondary"),
+                            display: "inline-flex",
+                            alignItems: "center",
+                            textDecoration: "none",
+                            padding: "8px 12px",
+                          }}
+                        >
+                          在新窗口打开
+                        </a>
+                      </div>
+                    </div>
+                  )}
 
                   {plans[project.id]?.status ===
                     "loading" && (
