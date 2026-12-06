@@ -1772,6 +1772,13 @@ export default function FounderPage() {
            detail="Verify production Redis PING, SET, GET, DEL and cleanup"
          />
 
+         <ActionLink
+           href="/founder/media-storage"
+           icon="💾"
+           title="Media Storage Diagnostics"
+           detail="Verify R2 and Redis configuration and real storage round trips"
+         />
+
           <ActionLink
             href="/founder/market/public-intelligence-regression"
             icon="📈"
