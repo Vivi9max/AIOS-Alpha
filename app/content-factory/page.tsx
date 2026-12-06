@@ -118,6 +118,295 @@ function extractWarnings(
   return [];
 }
 
+type UnknownRecord = Record<string, unknown>;
+
+function asRecord(
+  value: unknown,
+): UnknownRecord | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  ) {
+    return value as UnknownRecord;
+  }
+
+  return undefined;
+}
+
+function readString(
+  record: UnknownRecord | undefined,
+  key: string,
+): string | undefined {
+  if (!record) {
+    return undefined;
+  }
+
+  const value = record[key];
+
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value;
+  }
+
+  return undefined;
+}
+
+function isPersistedMediaUrl(
+  value: string,
+): boolean {
+  if (value.trim().length === 0) {
+    return false;
+  }
+
+  if (
+    value.startsWith("/") &&
+    !value.startsWith("//")
+  ) {
+    if (!value.startsWith("/api/media")) {
+      return false;
+    }
+
+    try {
+      const parsed = new URL(value, "http://localhost");
+      const assetId = parsed.searchParams.get("assetId");
+
+      return typeof assetId === "string" && assetId.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  if (
+    value.startsWith("http://") ||
+    value.startsWith("https://")
+  ) {
+    try {
+      const parsed = new URL(value);
+
+      if (
+        typeof window !== "undefined" &&
+        parsed.origin !== window.location.origin
+      ) {
+        return false;
+      }
+
+      if (!parsed.pathname.startsWith("/api/media")) {
+        return false;
+      }
+
+      const assetId = parsed.searchParams.get("assetId");
+
+      return typeof assetId === "string" && assetId.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+function isVideoAssetRecord(
+  record: UnknownRecord,
+): boolean {
+  const typeCandidates = [
+    readString(record, "type"),
+    readString(record, "kind"),
+    readString(record, "assetType"),
+    readString(record, "mediaType"),
+  ];
+
+  for (const candidate of typeCandidates) {
+    if (
+      typeof candidate === "string" &&
+      candidate.toLowerCase().includes("video")
+    ) {
+      return true;
+    }
+  }
+
+  const mimeCandidates = [
+    readString(record, "mimeType"),
+    readString(record, "mime"),
+    readString(record, "contentType"),
+  ];
+
+  for (const candidate of mimeCandidates) {
+    if (
+      typeof candidate === "string" &&
+      candidate.toLowerCase().startsWith("video/")
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function readAssetUrlFromRecord(
+  record: UnknownRecord | undefined,
+): string | undefined {
+  if (!record) {
+    return undefined;
+  }
+
+  const urlCandidates = [
+    readString(record, "url"),
+    readString(record, "assetUrl"),
+    readString(record, "mediaUrl"),
+    readString(record, "publicUrl"),
+  ];
+
+  for (const candidate of urlCandidates) {
+    if (candidate && isPersistedMediaUrl(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
+function extractVideoAssetFromRecord(
+  record: UnknownRecord | undefined,
+): string | undefined {
+  if (!record) {
+    return undefined;
+  }
+
+  const directUrl = readAssetUrlFromRecord(record);
+
+  if (directUrl && isVideoAssetRecord(record)) {
+    return directUrl;
+  }
+
+  const nestedKeys = [
+    "outputAsset",
+    "asset",
+    "generation",
+    "generationAsset",
+    "video",
+    "videoAsset",
+    "output",
+    "media",
+  ];
+
+  for (const key of nestedKeys) {
+    const nested = asRecord(record[key]);
+    const nestedUrl = readAssetUrlFromRecord(nested);
+
+    if (nestedUrl && isVideoAssetRecord(nested as UnknownRecord)) {
+      return nestedUrl;
+    }
+  }
+
+  return undefined;
+}
+
+function extractVideoAssetUrl(
+  response: unknown,
+): string | undefined {
+  const root = asRecord(response);
+
+  if (!root) {
+    return undefined;
+  }
+
+  const render = asRecord(root.render);
+
+  if (render) {
+    const renderOutput = asRecord(render.outputAsset);
+    const renderOutputUrl = readAssetUrlFromRecord(renderOutput);
+
+    if (
+      renderOutputUrl &&
+      isVideoAssetRecord(renderOutput as UnknownRecord)
+    ) {
+      return renderOutputUrl;
+    }
+
+    const renderResult = asRecord(render.result);
+    const renderResultOutput = asRecord(
+      renderResult?.outputAsset,
+    );
+    const renderResultOutputUrl =
+      readAssetUrlFromRecord(renderResultOutput);
+
+    if (
+      renderResultOutputUrl &&
+      isVideoAssetRecord(
+        renderResultOutput as UnknownRecord,
+      )
+    ) {
+      return renderResultOutputUrl;
+    }
+
+    const renderDirectUrl = extractVideoAssetFromRecord(render);
+
+    if (renderDirectUrl) {
+      return renderDirectUrl;
+    }
+  }
+
+  const renderResult = asRecord(root.renderResult);
+
+  if (renderResult) {
+    const renderResultUrl =
+      extractVideoAssetFromRecord(renderResult);
+
+    if (renderResultUrl) {
+      return renderResultUrl;
+    }
+  }
+
+  const result = asRecord(root.result);
+
+  if (result) {
+    const resultOutput = asRecord(result.outputAsset);
+    const resultOutputUrl =
+      readAssetUrlFromRecord(resultOutput);
+
+    if (
+      resultOutputUrl &&
+      isVideoAssetRecord(resultOutput as UnknownRecord)
+    ) {
+      return resultOutputUrl;
+    }
+
+    const resultUrl = extractVideoAssetFromRecord(result);
+
+    if (resultUrl) {
+      return resultUrl;
+    }
+  }
+
+  const data = asRecord(root.data);
+
+  if (data) {
+    const dataUrl = extractVideoAssetFromRecord(data);
+
+    if (dataUrl) {
+      return dataUrl;
+    }
+  }
+
+  const plan = asRecord(root.plan);
+
+  if (plan) {
+    const planUrl = extractVideoAssetFromRecord(plan);
+
+    if (planUrl) {
+      return planUrl;
+    }
+  }
+
+  const rootUrl = extractVideoAssetFromRecord(root);
+
+  if (rootUrl) {
+    return rootUrl;
+  }
+
+  return undefined;
+}
+
 export default function ContentFactoryPage() {
   const [form, setForm] =
     useState(initialForm);
