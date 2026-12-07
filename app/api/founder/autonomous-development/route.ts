@@ -204,6 +204,7 @@ async function verifyGitHubBranch(
       {
         method: "GET",
         cache: "no-store",
+        signal: AbortSignal.timeout(12_000),
         headers: {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${accessToken}`,
@@ -211,11 +212,18 @@ async function verifyGitHubBranch(
         },
       },
     );
-  } catch {
+  } catch (error) {
+    const timedOut =
+      error instanceof Error &&
+      (error.name === "TimeoutError" ||
+        error.name === "AbortError");
+
     return {
       success: false,
-      status: 502,
-      error: "Unable to verify the selected GitHub branch.",
+      status: timedOut ? 504 : 502,
+      error: timedOut
+        ? "GitHub branch verification timed out after 12 seconds."
+        : "Unable to verify the selected GitHub branch.",
     };
   }
 
