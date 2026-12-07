@@ -102,6 +102,8 @@ type ComposerResolution =
   | "4k";
 
 interface MediaRequestBody {
+  projectId?: unknown;
+
   operation?: unknown;
 
   prompt?: unknown;
