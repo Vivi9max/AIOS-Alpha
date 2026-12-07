@@ -284,6 +284,33 @@ export default function FounderAutonomousDevelopmentPage() {
   const [error, setError] =
     useState("");
 
+  const [branches, setBranches] =
+    useState<string[]>([]);
+
+  const [selectedBranch, setSelectedBranch] =
+    useState("");
+
+  const [baseBranch, setBaseBranch] =
+    useState("");
+
+  const [newBranchName, setNewBranchName] =
+    useState("");
+
+  const [loadingBranches, setLoadingBranches] =
+    useState(false);
+
+  const [branchesError, setBranchesError] =
+    useState("");
+
+  const [creatingBranch, setCreatingBranch] =
+    useState(false);
+
+  const [branchCreateError, setBranchCreateError] =
+    useState("");
+
+  const [branchCreateNotice, setBranchCreateNotice] =
+    useState("");
+
   const pollTimerRef =
     useRef<ReturnType<
       typeof setTimeout
@@ -337,6 +364,257 @@ export default function FounderAutonomousDevelopmentPage() {
     Authorization:
       `Bearer ${key}`,
   });
+
+  const loadBranches = async (
+    key: string,
+  ) => {
+    const trimmedKey =
+      key.trim();
+
+    if (!trimmedKey) {
+      setBranchesError(
+        "请输入 Founder Access Key 后再加载分支。",
+      );
+      return;
+    }
+
+    setLoadingBranches(true);
+    setBranchesError("");
+
+    try {
+      const response =
+        await fetch(
+          "/api/founder/autonomous-development/branches",
+          {
+            method: "GET",
+            cache: "no-store",
+            headers: {
+              Accept:
+                "application/json",
+              Authorization:
+                `Bearer ${trimmedKey}`,
+            },
+          },
+        );
+
+      let data: {
+        ok?: boolean;
+        code?: string;
+        error?: string;
+        branches?: string[];
+      } = {};
+
+      try {
+        data =
+          (await response.json()) as {
+            ok?: boolean;
+            code?: string;
+            error?: string;
+            branches?: string[];
+          };
+      } catch {
+        data = {};
+      }
+
+      if (!response.ok) {
+        if (
+          data.code ===
+            "FOUNDER_UNAUTHORIZED" ||
+          data.code ===
+            "FOUNDER_NOT_CONFIGURED"
+        ) {
+          clearFounderSession();
+        }
+
+        setBranchesError(
+          data.error ||
+            `分支加载失败 (${response.status})`,
+        );
+
+        return;
+      }
+
+      const nextBranches =
+        Array.isArray(data.branches)
+          ? data.branches.filter(
+              (branch) =>
+                typeof branch ===
+                  "string" &&
+                branch.trim().length >
+                  0,
+            )
+          : [];
+
+      setBranches(nextBranches);
+
+      setSelectedBranch(
+        (previous) => {
+          if (
+            previous &&
+            nextBranches.includes(
+              previous,
+            )
+          ) {
+            return previous;
+          }
+
+          return (
+            nextBranches[0] ?? ""
+          );
+        },
+      );
+
+      setBaseBranch(
+        (previous) => {
+          if (
+            previous &&
+            nextBranches.includes(
+              previous,
+            )
+          ) {
+            return previous;
+          }
+
+          return (
+            nextBranches[0] ?? ""
+          );
+        },
+      );
+    } catch (
+      loadError
+    ) {
+      setBranchesError(
+        loadError instanceof Error
+          ? loadError.message
+          : "分支加载失败。",
+      );
+    } finally {
+      setLoadingBranches(false);
+    }
+  };
+
+  const handleCreateBranch =
+    async () => {
+      const key =
+        accessKey.trim();
+
+      const trimmedBase =
+        baseBranch.trim();
+
+      const trimmedNew =
+        newBranchName.trim();
+
+      if (!key) {
+        setBranchCreateError(
+          "请输入 Founder Access Key 后再创建分支。",
+        );
+        return;
+      }
+
+      if (!trimmedBase) {
+        setBranchCreateError(
+          "请选择基准分支。",
+        );
+        return;
+      }
+
+      if (!trimmedNew) {
+        setBranchCreateError(
+          "请输入新分支名称。",
+        );
+        return;
+      }
+
+      setCreatingBranch(true);
+      setBranchCreateError("");
+      setBranchCreateNotice("");
+
+      try {
+        const response =
+          await fetch(
+            "/api/founder/autonomous-development/branches",
+            {
+              method: "POST",
+              cache: "no-store",
+              headers:
+                getHeaders(key),
+              body: JSON.stringify({
+                baseBranch:
+                  trimmedBase,
+                branch:
+                  trimmedNew,
+              }),
+            },
+          );
+
+        let data: {
+          ok?: boolean;
+          code?: string;
+          error?: string;
+          branch?: string;
+        } = {};
+
+        try {
+          data =
+            (await response.json()) as {
+              ok?: boolean;
+              code?: string;
+              error?: string;
+              branch?: string;
+            };
+        } catch {
+          data = {};
+        }
+
+        if (!response.ok) {
+          if (
+            data.code ===
+              "FOUNDER_UNAUTHORIZED" ||
+            data.code ===
+              "FOUNDER_NOT_CONFIGURED"
+          ) {
+            clearFounderSession();
+          }
+
+          setBranchCreateError(
+            data.error ||
+              `分支创建失败 (${response.status})`,
+          );
+
+          return;
+        }
+
+        const createdBranch =
+          typeof data.branch ===
+            "string" &&
+          data.branch.trim().length >
+            0
+            ? data.branch
+            : trimmedNew;
+
+        setBranchCreateNotice(
+          `分支 ${createdBranch} 已创建。`,
+        );
+
+        setNewBranchName("");
+
+        await loadBranches(key);
+
+        setSelectedBranch(
+          createdBranch,
+        );
+      } catch (
+        createError
+      ) {
+        setBranchCreateError(
+          createError instanceof Error
+            ? createError.message
+            : "分支创建失败。",
+        );
+      } finally {
+        setCreatingBranch(false);
+      }
+    };
 
   const clearPolling = () => {
     if (pollTimerRef.current) {
@@ -1155,6 +1433,18 @@ export default function FounderAutonomousDevelopmentPage() {
     currentTask?.phaseHistory ??
     [];
 
+  const displayTaskBranch =
+    currentTask?.branch ??
+    selectedBranch ??
+    "";
+
+  const branchCreationDisabled =
+    creatingBranch ||
+    running ||
+    !accessKey.trim() ||
+    !baseBranch.trim() ||
+    !newBranchName.trim();
+
   return (
     <main
       style={{
@@ -1229,6 +1519,408 @@ export default function FounderAutonomousDevelopmentPage() {
               "1px solid #e2e8f0",
           }}
         >
+          <div
+            style={{
+              padding: 12,
+              marginBottom: 12,
+              borderRadius: 12,
+              background: "#f8fafc",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent:
+                  "space-between",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <div
+                style={{
+                  color: "#64748b",
+                  fontSize: 10,
+                  fontWeight: 850,
+                  letterSpacing:
+                    "0.08em",
+                }}
+              >
+                BRANCH CONTROLS
+              </div>
+
+              <div
+                style={{
+                  color: "#334155",
+                  fontSize: 10,
+                  fontWeight: 850,
+                }}
+              >
+                Repository: Vivi9max/AIOS-Alpha
+              </div>
+            </div>
+
+            <div
+              style={{
+                marginTop: 8,
+                color: "#64748b",
+                fontSize: 10,
+              }}
+            >
+              Task branch:{" "}
+              <span
+                style={{
+                  color: "#111827",
+                  fontWeight: 850,
+                  fontFamily: "monospace",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {displayTaskBranch ||
+                  "(not selected)"}
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                flexWrap: "wrap",
+                marginTop: 10,
+              }}
+            >
+              <label
+                style={{
+                  flex: "1 1 220px",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection:
+                    "column",
+                  gap: 4,
+                }}
+              >
+                <span
+                  style={{
+                    color: "#64748b",
+                    fontSize: 9,
+                    fontWeight: 850,
+                    letterSpacing:
+                      "0.08em",
+                  }}
+                >
+                  SELECT BRANCH
+                </span>
+
+                <select
+                  value={selectedBranch}
+                  onChange={(event) =>
+                    setSelectedBranch(
+                      event.target.value,
+                    )
+                  }
+                  disabled={
+                    running ||
+                    loadingBranches ||
+                    branches.length === 0
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "9px 10px",
+                    borderRadius: 9,
+                    border:
+                      "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#111827",
+                    fontSize: 11,
+                    outline: "none",
+                  }}
+                >
+                  {branches.length === 0 && (
+                    <option value="">
+                      {loadingBranches
+                        ? "Loading branches..."
+                        : "No branches available"}
+                    </option>
+                  )}
+
+                  {branches.map((branch) => (
+                    <option
+                      key={branch}
+                      value={branch}
+                    >
+                      {branch}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void loadBranches(
+                    accessKey,
+                  )
+                }
+                disabled={
+                  loadingBranches ||
+                  !accessKey.trim()
+                }
+                style={{
+                  alignSelf:
+                    "flex-end",
+                  flex: "0 0 auto",
+                  padding: "9px 13px",
+                  borderRadius: 9,
+                  border:
+                    "1px solid #cbd5e1",
+                  background:
+                    loadingBranches
+                      ? "#e2e8f0"
+                      : "#ffffff",
+                  color: "#334155",
+                  fontSize: 11,
+                  fontWeight: 850,
+                  cursor:
+                    loadingBranches ||
+                    !accessKey.trim()
+                      ? "default"
+                      : "pointer",
+                }}
+              >
+                {loadingBranches
+                  ? "REFRESHING..."
+                  : "REFRESH BRANCHES"}
+              </button>
+            </div>
+
+            {branchesError && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: "#fff7f7",
+                  border:
+                    "1px solid #fecaca",
+                  color: "#991b1b",
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                }}
+              >
+                {branchesError}
+              </div>
+            )}
+
+            {!branchesError &&
+              !loadingBranches &&
+              branches.length === 0 && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    color: "#64748b",
+                    fontSize: 10,
+                  }}
+                >
+                  尚未加载分支，请点击 REFRESH BRANCHES。
+                </div>
+              )}
+
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                flexWrap: "wrap",
+                marginTop: 12,
+                paddingTop: 12,
+                borderTop:
+                  "1px solid #e2e8f0",
+              }}
+            >
+              <label
+                style={{
+                  flex: "1 1 180px",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection:
+                    "column",
+                  gap: 4,
+                }}
+              >
+                <span
+                  style={{
+                    color: "#64748b",
+                    fontSize: 9,
+                    fontWeight: 850,
+                    letterSpacing:
+                      "0.08em",
+                  }}
+                >
+                  BASE BRANCH
+                </span>
+
+                <select
+                  value={baseBranch}
+                  onChange={(event) =>
+                    setBaseBranch(
+                      event.target.value,
+                    )
+                  }
+                  disabled={
+                    creatingBranch ||
+                    running ||
+                    branches.length === 0
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "9px 10px",
+                    borderRadius: 9,
+                    border:
+                      "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#111827",
+                    fontSize: 11,
+                    outline: "none",
+                  }}
+                >
+                  {branches.length === 0 && (
+                    <option value="">
+                      No branches available
+                    </option>
+                  )}
+
+                  {branches.map((branch) => (
+                    <option
+                      key={branch}
+                      value={branch}
+                    >
+                      {branch}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label
+                style={{
+                  flex: "1 1 180px",
+                  minWidth: 0,
+                  display: "flex",
+                  flexDirection:
+                    "column",
+                  gap: 4,
+                }}
+              >
+                <span
+                  style={{
+                    color: "#64748b",
+                    fontSize: 9,
+                    fontWeight: 850,
+                    letterSpacing:
+                      "0.08em",
+                  }}
+                >
+                  NEW BRANCH NAME
+                </span>
+
+                <input
+                  value={newBranchName}
+                  onChange={(event) =>
+                    setNewBranchName(
+                      event.target.value,
+                    )
+                  }
+                  disabled={
+                    creatingBranch || running
+                  }
+                  placeholder="feat/your-branch-name"
+                  style={{
+                    width: "100%",
+                    padding: "9px 10px",
+                    boxSizing:
+                      "border-box",
+                    borderRadius: 9,
+                    border:
+                      "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#111827",
+                    fontSize: 11,
+                    outline: "none",
+                  }}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCreateBranch()
+                }
+                disabled={
+                  branchCreationDisabled
+                }
+                style={{
+                  alignSelf:
+                    "flex-end",
+                  flex: "0 0 auto",
+                  padding: "9px 13px",
+                  borderRadius: 9,
+                  border:
+                    "1px solid #111827",
+                  background:
+                    branchCreationDisabled
+                      ? "#94a3b8"
+                      : "#111827",
+                  color: "#ffffff",
+                  fontSize: 11,
+                  fontWeight: 850,
+                  cursor:
+                    branchCreationDisabled
+                      ? "default"
+                      : "pointer",
+                }}
+              >
+                {creatingBranch
+                  ? "CREATING..."
+                  : "CREATE BRANCH"}
+              </button>
+            </div>
+
+            {branchCreateError && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: "#fff7f7",
+                  border:
+                    "1px solid #fecaca",
+                  color: "#991b1b",
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                }}
+              >
+                {branchCreateError}
+              </div>
+            )}
+
+            {branchCreateNotice && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: 8,
+                  borderRadius: 8,
+                  background: "#f0fdf4",
+                  border:
+                    "1px solid #bbf7d0",
+                  color: "#166534",
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                }}
+              >
+                {branchCreateNotice}
+              </div>
+            )}
+          </div>
+
           <div
             style={{
               color: "#64748b",
