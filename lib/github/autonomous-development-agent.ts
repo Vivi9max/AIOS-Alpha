@@ -31,7 +31,7 @@ import {
 } from "@/lib/github/autonomous-development-safety-gate";
 
 const REPOSITORY = "Vivi9max/AIOS-Alpha";
-const BRANCH = "main";
+const BRANCH = "feat/ad-branch-control-c173";
 
 const MAX_DISCOVERY_ENTRIES = 220;
 const MAX_TARGET_FILES = 6;
