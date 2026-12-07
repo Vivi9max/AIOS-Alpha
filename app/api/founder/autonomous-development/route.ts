@@ -35,26 +35,17 @@ import {
   buildAutonomousDevelopmentReceipt,
 } from "@/lib/github/autonomous-development-receipt";
 
-export const dynamic =
-  "force-dynamic";
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+export const maxDuration = 300;
 
-export const runtime =
-  "nodejs";
+const DEFAULT_REPOSITORY = "Vivi9max/AIOS-Alpha";
+const DEFAULT_BRANCH = "main";
 
-export const maxDuration =
-  300;
-
-const DEFAULT_REPOSITORY =
-  "Vivi9max/AIOS-Alpha";
-
-const DEFAULT_BRANCH =
-  "main";
-
-const ACTIVE_TASK_STATUSES =
-  new Set([
-    "todo",
-    "running",
-  ]);
+const ACTIVE_TASK_STATUSES = new Set([
+  "todo",
+  "running",
+]);
 
 type TaskResult = {
   commitSha?: string;
@@ -88,59 +79,40 @@ type TaskLike = {
 };
 
 function json(
-  body: Record<
-    string,
-    unknown
-  >,
+  body: Record<string, unknown>,
   status = 200,
 ) {
-  return NextResponse.json(
-    body,
-    {
-      status,
-      headers: {
-        "Cache-Control":
-          "no-store",
-      },
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
     },
-  );
+  });
 }
 
-function requireFounder(
-  request: NextRequest,
-) {
-  if (
-    !isFounderConfigured()
-  ) {
+function requireFounder(request: NextRequest) {
+  if (!isFounderConfigured()) {
     return {
       ok: false as const,
       response: json(
         {
           ok: false,
-          code:
-            "FOUNDER_NOT_CONFIGURED",
-          error:
-            "Founder access is not configured.",
+          code: "FOUNDER_NOT_CONFIGURED",
+          error: "Founder access is not configured.",
         },
         503,
       ),
     };
   }
 
-  if (
-    !isFounderRequest(
-      request,
-    )
-  ) {
+  if (!isFounderRequest(request)) {
     return {
       ok: false as const,
       response: json(
         {
           ok: false,
-          code:
-            "FOUNDER_UNAUTHORIZED",
-          error:
-            "Founder authorization failed.",
+          code: "FOUNDER_UNAUTHORIZED",
+          error: "Founder authorization failed.",
         },
         401,
       ),
@@ -152,17 +124,128 @@ function requireFounder(
   };
 }
 
-function normalizeObjective(
-  value: unknown,
-) {
-  return String(
-    value ?? "",
-  )
+function normalizeObjective(value: unknown) {
+  return String(value ?? "")
     .trim()
-    .replace(
-      /\s+/g,
-      " ",
+    .replace(/\s+/g, " ");
+}
+
+function normalizeBranch(value: unknown): string {
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_BRANCH;
+  }
+
+  if (typeof value !== "string") {
+    throw new Error("Invalid autonomous development branch.");
+  }
+
+  const branch = value.trim();
+
+  const forbiddenCharacters = [
+    " ",
+    "~",
+    "^",
+    ":",
+    "?",
+    "*",
+    "[",
+    "\\",
+  ];
+
+  const invalid =
+    !branch ||
+    branch.length > 240 ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("//") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    branch === "@" ||
+    Array.from(branch).some(
+      (character) =>
+        forbiddenCharacters.includes(character) ||
+        character.charCodeAt(0) < 32 ||
+        character.charCodeAt(0) === 127,
+    ) ||
+    !branch.split("/").every(
+      (segment) =>
+        Boolean(segment) &&
+        !segment.startsWith(".") &&
+        !segment.endsWith(".lock"),
     );
+
+  if (invalid) {
+    throw new Error("Invalid autonomous development branch name.");
+  }
+
+  return branch;
+}
+
+async function verifyGitHubBranch(
+  branch: string,
+  accessToken: string,
+): Promise<
+  | { success: true }
+  | { success: false; status: number; error: string }
+> {
+  const encodedRepository = DEFAULT_REPOSITORY
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+
+  const encodedBranch = encodeURIComponent(branch);
+
+  let response: Response;
+
+  try {
+    response = await fetch(
+      `https://api.github.com/repos/${encodedRepository}/branches/${encodedBranch}`,
+      {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${accessToken}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      },
+    );
+  } catch {
+    return {
+      success: false,
+      status: 502,
+      error: "Unable to verify the selected GitHub branch.",
+    };
+  }
+
+  if (response.ok) {
+    return {
+      success: true,
+    };
+  }
+
+  if (response.status === 404) {
+    return {
+      success: false,
+      status: 400,
+      error: `GitHub branch "${branch}" does not exist in ${DEFAULT_REPOSITORY}.`,
+    };
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return {
+      success: false,
+      status: response.status,
+      error: "GitHub authorization cannot access the selected branch.",
+    };
+  }
+
+  return {
+    success: false,
+    status: response.status >= 500 ? 502 : response.status,
+    error: `GitHub branch verification failed with status ${response.status}.`,
+  };
 }
 
 function buildReceipt(
@@ -172,53 +255,32 @@ function buildReceipt(
     commitSha?: string;
   },
 ) {
-  const result =
-    task.result;
+  const result = task.result;
 
-  const receipt =
-    buildAutonomousDevelopmentReceipt(
-      {
-        status:
-          task.status as
-            | "todo"
-            | "running"
-            | "completed"
-            | "failed"
-            | "blocked",
-        commitSha:
-          task.commitSha,
-        resultCommitSha:
-          result?.commitSha,
-        readbackVerified:
-          result?.readbackVerified ??
-          false,
-        verificationPassed:
-          result?.verificationPassed ??
-          false,
-      },
-    );
+  const receipt = buildAutonomousDevelopmentReceipt({
+    status: task.status as
+      | "todo"
+      | "running"
+      | "completed"
+      | "failed"
+      | "blocked",
+    commitSha: task.commitSha,
+    resultCommitSha: result?.commitSha,
+    readbackVerified: result?.readbackVerified ?? false,
+    verificationPassed: result?.verificationPassed ?? false,
+  });
 
   return {
-    terminal:
-      receipt.terminal,
-    successful:
-      receipt.successful,
-    valid:
-      receipt.valid,
-    receiptValid:
-      receipt.valid,
-    commitSha:
-      receipt.commitSha,
-    resultCommitSha:
-      receipt.resultCommitSha,
-    readbackVerified:
-      receipt.readbackVerified,
-    verificationPassed:
-      receipt.verificationPassed,
-    commitShaConsistent:
-      receipt.commitShaConsistent,
-    missingEvidence:
-      receipt.missingEvidence,
+    terminal: receipt.terminal,
+    successful: receipt.successful,
+    valid: receipt.valid,
+    receiptValid: receipt.valid,
+    commitSha: receipt.commitSha,
+    resultCommitSha: receipt.resultCommitSha,
+    readbackVerified: receipt.readbackVerified,
+    verificationPassed: receipt.verificationPassed,
+    commitShaConsistent: receipt.commitShaConsistent,
+    missingEvidence: receipt.missingEvidence,
   };
 }
 
@@ -229,99 +291,62 @@ function buildTaskResponse(
     message?: string;
   },
 ) {
-  const duplicate =
-    options?.duplicate ===
-    true;
-
-  const receipt =
-    buildReceipt(
-      task,
-    );
+  const duplicate = options?.duplicate === true;
+  const receipt = buildReceipt(task);
 
   const message =
     options?.message ??
     (duplicate
       ? "An autonomous development task with the same objective is already active. No duplicate execution was started."
-      : task.status ===
-          "completed"
+      : task.status === "completed"
         ? receipt.successful
           ? "Autonomous development completed successfully and its terminal receipt is valid."
           : "Autonomous development reported completed status, but its terminal receipt evidence is incomplete or invalid."
-        : task.status ===
-            "blocked"
+        : task.status === "blocked"
           ? "Autonomous development is blocked and requires inspection."
-          : task.status ===
-              "failed"
+          : task.status === "failed"
             ? "Autonomous development failed."
             : "Autonomous development started. AIOS is executing the development loop.");
 
-  const success =
-    receipt.successful;
+  const success = receipt.successful;
 
-  const code =
-    duplicate
-      ? "AUTONOMOUS_DEVELOPMENT_ALREADY_RUNNING"
-      : task.status ===
-          "completed"
-        ? receipt.successful
-          ? "AUTONOMOUS_DEVELOPMENT_COMPLETED"
-          : "AUTONOMOUS_DEVELOPMENT_COMPLETED_RECEIPT_INVALID"
-        : task.status ===
-            "blocked"
-          ? "AUTONOMOUS_DEVELOPMENT_BLOCKED"
-          : task.status ===
-              "failed"
-            ? "AUTONOMOUS_DEVELOPMENT_FAILED"
-            : "AUTONOMOUS_DEVELOPMENT_RUNNING";
+  const code = duplicate
+    ? "AUTONOMOUS_DEVELOPMENT_ALREADY_RUNNING"
+    : task.status === "completed"
+      ? receipt.successful
+        ? "AUTONOMOUS_DEVELOPMENT_COMPLETED"
+        : "AUTONOMOUS_DEVELOPMENT_COMPLETED_RECEIPT_INVALID"
+      : task.status === "blocked"
+        ? "AUTONOMOUS_DEVELOPMENT_BLOCKED"
+        : task.status === "failed"
+          ? "AUTONOMOUS_DEVELOPMENT_FAILED"
+          : "AUTONOMOUS_DEVELOPMENT_RUNNING";
 
   return {
     ok: true,
     success,
     code,
-    repository:
-      task.repository,
-    branch:
-      task.branch,
-    objective:
-      task.objective,
-    taskId:
-      task.id,
-    status:
-      task.status,
-    phase:
-      task.phase,
-    targetPaths:
-      task.targetPaths ??
-      [],
-    changedPaths:
-      task.changedPaths ??
-      [],
-    reason:
-      task.reason,
-    commitSha:
-      task.commitSha,
-    createdAt:
-      task.createdAt,
-    updatedAt:
-      task.updatedAt,
-    startedAt:
-      task.startedAt,
-    completedAt:
-      task.completedAt,
-    lastHeartbeatAt:
-      task.lastHeartbeatAt,
-    phaseHistory:
-      task.phaseHistory ??
-      [],
-    result:
-      task.result,
+    repository: task.repository,
+    branch: task.branch,
+    objective: task.objective,
+    taskId: task.id,
+    status: task.status,
+    phase: task.phase,
+    targetPaths: task.targetPaths ?? [],
+    changedPaths: task.changedPaths ?? [],
+    reason: task.reason,
+    commitSha: task.commitSha,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    startedAt: task.startedAt,
+    completedAt: task.completedAt,
+    lastHeartbeatAt: task.lastHeartbeatAt,
+    phaseHistory: task.phaseHistory ?? [],
+    result: task.result,
     receipt,
-    receiptValid:
-      receipt.receiptValid,
-    successfulReceipt:
-      receipt.successful,
-    missingEvidence:
-      receipt.missingEvidence,
+    receiptValid: receipt.receiptValid,
+    successfulReceipt: receipt.successful,
+    missingEvidence: receipt.missingEvidence,
     duplicate,
     task,
     message,
@@ -330,59 +355,31 @@ function buildTaskResponse(
 
 function buildTaskListResponse(
   tasks: Awaited<
-    ReturnType<
-      typeof listPersistentAutonomousDevelopmentTasks
-    >
+    ReturnType<typeof listPersistentAutonomousDevelopmentTasks>
   >,
 ) {
   return {
     ok: true,
-    repository:
-      DEFAULT_REPOSITORY,
-    branch:
-      DEFAULT_BRANCH,
-    count:
-      tasks.length,
-    activeCount:
-      tasks.filter(
-        (task) =>
-          ACTIVE_TASK_STATUSES.has(
-            task.status,
-          ),
-      ).length,
-    tasks:
-      tasks.map(
-        (task) => {
-          const receipt =
-            buildReceipt(
-              task,
-            );
+    repository: DEFAULT_REPOSITORY,
+    branch: DEFAULT_BRANCH,
+    count: tasks.length,
+    activeCount: tasks.filter(
+      (task) => ACTIVE_TASK_STATUSES.has(task.status),
+    ).length,
+    tasks: tasks.map((task) => {
+      const receipt = buildReceipt(task);
 
-          return {
-            ...task,
-            receipt,
-            receiptValid:
-              receipt.receiptValid,
-            successfulReceipt:
-              receipt.successful,
-            missingEvidence:
-              receipt.missingEvidence,
-          };
-        },
-      ),
+      return {
+        ...task,
+        receipt,
+        receiptValid: receipt.receiptValid,
+        successfulReceipt: receipt.successful,
+        missingEvidence: receipt.missingEvidence,
+      };
+    }),
   };
 }
 
-/**
- * Keeps the persistent execution lease alive while the
- * autonomous development Agent is executing.
- *
- * This watchdog is intentionally outside the Agent so the
- * large Agent implementation does not need to be rewritten.
- *
- * The Agent remains the execution authority. The watchdog
- * only maintains durable execution liveness.
- */
 async function executeWithHeartbeatWatchdog(
   taskId: string,
   objective: string,
@@ -391,80 +388,63 @@ async function executeWithHeartbeatWatchdog(
   const intervalMs =
     getAutonomousDevelopmentHeartbeatInterval();
 
-  let stopped =
-    false;
+  let stopped = false;
 
-  const sendHeartbeat =
-    async (
-      reason: string,
-      force = false,
-    ) => {
-      if (stopped) {
-        return;
+  const sendHeartbeat = async (
+    reason: string,
+    force = false,
+  ) => {
+    if (stopped) {
+      return;
+    }
+
+    try {
+      const heartbeat =
+        await heartbeatAutonomousDevelopmentExecution(
+          taskId,
+          {
+            reason,
+            force,
+          },
+        );
+
+      if (
+        heartbeat.status === "completed" ||
+        heartbeat.status === "failed" ||
+        heartbeat.status === "blocked" ||
+        heartbeat.stale
+      ) {
+        stopped = true;
       }
-
-      try {
-        const heartbeat =
-          await heartbeatAutonomousDevelopmentExecution(
-            taskId,
-            {
-              reason,
-              force,
-            },
-          );
-
-        if (
-          heartbeat.status ===
-            "completed" ||
-          heartbeat.status ===
-            "failed" ||
-          heartbeat.status ===
-            "blocked" ||
-          heartbeat.stale
-        ) {
-          stopped = true;
-        }
-      } catch {
-        /*
-         * Heartbeat failure must not replace the Agent's
-         * authoritative execution result.
-         *
-         * The persistent control plane remains the source
-         * of truth and can recover stale tasks separately.
-         */
-      }
-    };
+    } catch {
+      // The persistent control plane remains authoritative.
+    }
+  };
 
   await sendHeartbeat(
     `AIOS autonomous development execution started: ${objective}`,
     true,
   );
 
-  const timer =
-    setInterval(
-      () => {
-        void sendHeartbeat(
-          "AIOS autonomous development execution is still running.",
-          false,
-        );
-      },
-      intervalMs,
-    );
+  const timer = setInterval(
+    () => {
+      void sendHeartbeat(
+        "AIOS autonomous development execution is still running.",
+        false,
+      );
+    },
+    intervalMs,
+  );
 
   try {
-    return await executeAutonomousDevelopmentAgent(
-      {
-        objective,
-        taskId,
-        accessToken,
-      },
-    );
+    return await executeAutonomousDevelopmentAgent({
+      objective,
+      taskId,
+      accessToken,
+    });
   } finally {
     stopped = true;
-
-    clearInterval(
-      timer,
-    );
+    clearInterval(timer);
 
     try {
       await heartbeatAutonomousDevelopmentExecution(
@@ -476,44 +456,25 @@ async function executeWithHeartbeatWatchdog(
         },
       );
     } catch {
-      /*
-       * The Agent's terminal state remains authoritative.
-       */
+      // The Agent's terminal state remains authoritative.
     }
 
-    clearAutonomousDevelopmentHeartbeatState(
-      taskId,
-    );
+    clearAutonomousDevelopmentHeartbeatState(taskId);
   }
 }
 
-export async function GET(
-  request: NextRequest,
-) {
-  const auth =
-    requireFounder(
-      request,
-    );
+export async function GET(request: NextRequest) {
+  const auth = requireFounder(request);
 
   if (!auth.ok) {
     return auth.response;
   }
 
-  const taskId =
-    request.nextUrl.searchParams.get(
-      "taskId",
-    );
+  const taskId = request.nextUrl.searchParams.get("taskId");
+  const objective = request.nextUrl.searchParams.get("objective");
 
-  const objective =
-    request.nextUrl.searchParams.get(
-      "objective",
-    );
-
-  if (
-    taskId?.trim()
-  ) {
-    const normalizedTaskId =
-      taskId.trim();
+  if (taskId?.trim()) {
+    const normalizedTaskId = taskId.trim();
 
     const task =
       await getPersistentAutonomousDevelopmentTask(
@@ -524,77 +485,49 @@ export async function GET(
       return json(
         {
           ok: false,
-          code:
-            "TASK_NOT_FOUND",
-          taskId:
-            normalizedTaskId,
-          error:
-            "Autonomous development task was not found.",
+          code: "TASK_NOT_FOUND",
+          taskId: normalizedTaskId,
+          error: "Autonomous development task was not found.",
         },
         404,
       );
     }
 
-    return json(
-      buildTaskResponse(
-        task,
-      ),
-    );
+    return json(buildTaskResponse(task));
   }
 
   let tasks =
     await listPersistentAutonomousDevelopmentTasks();
 
-  if (
-    objective?.trim()
-  ) {
+  if (objective?.trim()) {
     const normalizedObjective =
-      normalizeObjective(
-        objective,
-      );
+      normalizeObjective(objective);
 
-    tasks =
-      tasks.filter(
-        (task) =>
-          normalizeObjective(
-            task.objective,
-          ) ===
-          normalizedObjective,
-      );
+    tasks = tasks.filter(
+      (task) =>
+        normalizeObjective(task.objective) ===
+        normalizedObjective,
+    );
   }
 
-  return json(
-    buildTaskListResponse(
-      tasks,
-    ),
-  );
+  return json(buildTaskListResponse(tasks));
 }
 
-export async function POST(
-  request: NextRequest,
-) {
-  const auth =
-    requireFounder(
-      request,
-    );
+export async function POST(request: NextRequest) {
+  const auth = requireFounder(request);
 
   if (!auth.ok) {
     return auth.response;
   }
 
   try {
-    const body =
-      await request.json();
+    const body = await request.json();
 
-    if (
-      body?.action !==
-      "autonomous"
-    ) {
+    if (body?.action !== "autonomous") {
       return json(
         {
           ok: false,
-          code:
-            "UNKNOWN_ACTION",
+          code: "UNKNOWN_ACTION",
           error:
             "Only the autonomous development action is exposed by this route.",
         },
@@ -602,19 +535,32 @@ export async function POST(
       );
     }
 
-    const objective =
-      normalizeObjective(
-        body?.objective,
-      );
+    const objective = normalizeObjective(body?.objective);
 
     if (!objective) {
       return json(
         {
           ok: false,
-          code:
-            "AUTONOMOUS_OBJECTIVE_REQUIRED",
+          code: "AUTONOMOUS_OBJECTIVE_REQUIRED",
+          error: "Development objective is required.",
+        },
+        400,
+      );
+    }
+
+    let branch: string;
+
+    try {
+      branch = normalizeBranch(body?.branch);
+    } catch (error) {
+      return json(
+        {
+          ok: false,
+          code: "AUTONOMOUS_BRANCH_INVALID",
           error:
-            "Development objective is required.",
+            error instanceof Error
+              ? error.message
+              : "Invalid autonomous development branch.",
         },
         400,
       );
@@ -625,15 +571,12 @@ export async function POST(
         objective,
       );
 
-    if (
-      existingTask
-    ) {
+    if (existingTask) {
       return json(
         buildTaskResponse(
           existingTask,
           {
-            duplicate:
-              true,
+            duplicate: true,
           },
         ),
         202,
@@ -656,33 +599,37 @@ export async function POST(
         {
           ok: false,
           code: "AUTONOMOUS_GITHUB_AUTH_REQUIRED",
-          error: "Connect GitHub again or configure the server-side GitHub token before starting autonomous development.",
+          error:
+            "Connect GitHub again or configure the server-side GitHub token before starting autonomous development.",
         },
         503,
       );
     }
 
-    const task =
-      createAutonomousDevelopmentTask(
-        {
-          objective,
-          targetPaths: [],
-        },
+    const branchVerification =
+      await verifyGitHubBranch(
+        branch,
+        githubAuth.accessToken,
       );
 
-    /*
-     * Persistent execution lease.
-     *
-     * The claim operation hydrates persistent state,
-     * verifies that the task is still todo, changes it
-     * to running, and awaits persistence before the
-     * background Agent starts.
-     *
-     * If persistence fails after the in-memory claim,
-     * explicitly block the task before returning the
-     * original error. This prevents an invisible task
-     * from remaining in the running state.
-     */
+    if (!branchVerification.success) {
+      return json(
+        {
+          ok: false,
+          code: "AUTONOMOUS_BRANCH_NOT_AVAILABLE",
+          branch,
+          error: branchVerification.error,
+        },
+        branchVerification.status,
+      );
+    }
+
+    const task = createAutonomousDevelopmentTask({
+      objective,
+      targetPaths: [],
+      branch,
+    });
+
     let claimedTask: Awaited<
       ReturnType<
         typeof claimPersistentAutonomousDevelopmentTask
@@ -708,118 +655,66 @@ export async function POST(
 
         await persistAutonomousDevelopmentTasks();
       } catch {
-        /*
-         * Keep the original claim error.
-         *
-         * The in-memory task has already been moved
-         * to blocked whenever the blocking operation
-         * succeeded. A failed storage service may
-         * prevent durable persistence, but must not
-         * turn this request into a false RUNNING task.
-         */
+        // Preserve the original claim error.
       }
 
       throw claimError;
     }
 
-    /*
-     * The durable running state now exists before the
-     * background Agent starts.
-     *
-     * AIOS remains the execution authority:
-     *
-     * Planner
-     * -> repository read
-     * -> patch
-     * -> safety gate
-     * -> GitHub write
-     * -> readback
-     * -> Vercel verification
-     *
-     * The heartbeat watchdog runs alongside the Agent
-     * without modifying the Agent implementation.
-     */
-    after(
-      async () => {
+    after(async () => {
+      try {
+        await executeWithHeartbeatWatchdog(
+          claimedTask.id,
+          objective,
+          githubAuth.accessToken,
+        );
+
+        await finalizeAutonomousDevelopmentTask(
+          claimedTask.id,
+        );
+      } catch (error) {
+        const reason =
+          error instanceof Error
+            ? error.message
+            : "Autonomous development execution failed.";
+
         try {
-          await executeWithHeartbeatWatchdog(
+          blockAutonomousDevelopmentTask(
             claimedTask.id,
-            objective,
-            githubAuth.accessToken,
+            reason,
           );
-
-          /*
-           * Explicit terminal persistence boundary.
-           *
-           * The Agent remains responsible for the actual
-           * development result. This finalization step makes
-           * the terminal receipt durable after the Agent has
-           * returned and after the final heartbeat has been
-           * attempted.
-           */
-          await finalizeAutonomousDevelopmentTask(
-            claimedTask.id,
-          );
-        } catch (
-          error
-        ) {
-          const reason =
-            error instanceof
-            Error
-              ? error.message
-              : "Autonomous development execution failed.";
-
-          try {
-            blockAutonomousDevelopmentTask(
-              claimedTask.id,
-              reason,
-            );
-          } catch {
-            /*
-             * Preserve the original execution failure.
-             * The persistent control plane remains
-             * responsible for the authoritative terminal
-             * state whenever possible.
-             */
-          }
-
-          try {
-            await finalizeAutonomousDevelopmentFailure(
-              claimedTask.id,
-            );
-          } catch {
-            /*
-             * Finalization failure must not hide the
-             * original autonomous execution failure.
-             */
-          }
+        } catch {
+          // Preserve the original execution failure.
         }
-      },
-    );
+
+        try {
+          await finalizeAutonomousDevelopmentFailure(
+            claimedTask.id,
+          );
+        } catch {
+          // Finalization failure must not hide the original failure.
+        }
+      }
+    });
 
     return json(
       buildTaskResponse(
         claimedTask,
         {
-          duplicate:
-            false,
+          duplicate: false,
           message:
-            "Autonomous development execution lease persisted. AIOS is executing the development loop with persistent heartbeat monitoring.",
+            `Autonomous development execution lease persisted. AIOS is executing on branch "${branch}" with persistent heartbeat monitoring.`,
         },
       ),
       202,
     );
-  } catch (
-    error
-  ) {
+  } catch (error) {
     return json(
       {
         ok: false,
-        code:
-          "AUTONOMOUS_DEVELOPMENT_REQUEST_FAILED",
+        code: "AUTONOMOUS_DEVELOPMENT_REQUEST_FAILED",
         error:
-          error instanceof
-          Error
+          error instanceof Error
             ? error.message
             : "Autonomous development request failed.",
       },
