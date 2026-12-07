@@ -35,6 +35,16 @@ export interface DurableMediaAssetRecord {
   createdAt: number;
 }
 
+export interface ProjectMediaAsset {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+}
+
 function getSessionSecret(): string {
   const secret =
     process.env.AIOS_MEDIA_SESSION_SECRET?.trim() ||
@@ -691,6 +701,114 @@ function metadataKey(assetId: string): string {
   return `${ASSET_KEY_PREFIX}${assetId}`;
 }
 
+function projectAssetIndexKey(ownerUserId: string, projectId: string): string {
+  return `${ASSET_KEY_PREFIX}index:${ownerUserId}:${projectId}`;
+}
+
+function toProjectMediaAsset(record: DurableMediaAssetRecord): ProjectMediaAsset {
+  return {
+    id: record.id,
+    mimeType: record.mimeType,
+    sizeBytes: record.sizeBytes,
+    type: record.type,
+    ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+    projectId: record.projectId,
+    createdAt: record.createdAt,
+  };
+}
+
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets?: ProjectMediaAsset[];
+  code?: string;
+  error?: string;
+}> {
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    return {
+      success: false,
+      code: "MEDIA_STORAGE_UNAVAILABLE",
+      error: status.reason || "Durable media storage is not configured.",
+    };
+  }
+
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      code: "MEDIA_STORAGE_UNAVAILABLE",
+      error: "A valid asset owner identity is required.",
+    };
+  }
+
+  if (
+    typeof input.projectId !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,100}$/.test(input.projectId)
+  ) {
+    return {
+      success: false,
+      code: "MEDIA_STORAGE_UNAVAILABLE",
+      error: "A valid project identifier is required.",
+    };
+  }
+
+  const indexKey = projectAssetIndexKey(owner, input.projectId);
+
+  let indexedIds: string[];
+  try {
+    const raw = await storage.get<string[]>(indexKey);
+    indexedIds = Array.isArray(raw)
+      ? raw.filter((value): value is string => typeof value === "string")
+      : [];
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_STORAGE_UNAVAILABLE",
+      error:
+        error instanceof Error
+          ? `Unable to read project asset index: ${error.message}`
+          : "Unable to read project asset index.",
+    };
+  }
+
+  const assets: ProjectMediaAsset[] = [];
+
+  for (const assetId of indexedIds) {
+    if (!/^[a-f0-9]{32}$/.test(assetId)) continue;
+
+    try {
+      const record = await storage.get<DurableMediaAssetRecord>(
+        metadataKey(assetId),
+      );
+
+      if (
+        !record ||
+        record.ownerUserId !== owner ||
+        record.projectId !== input.projectId ||
+        !isTrustedObjectKey(record.objectKey)
+      ) {
+        continue;
+      }
+
+      assets.push(toProjectMediaAsset(record));
+    } catch {
+      // Skip individual metadata failures; do not fail the whole listing.
+      continue;
+    }
+  }
+
+  assets.sort((a, b) => b.createdAt - a.createdAt);
+
+  return {
+    success: true,
+    assets,
+  };
+}
+
 function resolveMimeType(type: string, localPath: string): string {
   const extension = localPath
     .split(".")
@@ -827,6 +945,38 @@ export async function persistMediaAsset(input: {
       throw error;
     }
 
+    try {
+      const indexKey = projectAssetIndexKey(ownerUserId, projectId);
+      const existing = await storage.get<string[]>(indexKey);
+      const current = Array.isArray(existing)
+        ? existing.filter(
+            (value): value is string => typeof value === "string",
+          )
+        : [];
+      if (!current.includes(assetId)) {
+        current.push(assetId);
+      }
+      await storage.set(indexKey, current);
+    } catch (indexError) {
+      try {
+        await storage.delete(metadataKey(assetId));
+      } catch {
+        // Best-effort metadata cleanup if index commit fails.
+      }
+      try {
+        await deleteDurableMediaObject(objectKey);
+      } catch {
+        // Best-effort R2 cleanup if index commit fails.
+      }
+      return {
+        success: false,
+        error:
+          indexError instanceof Error
+            ? `Unable to update project asset index: ${indexError.message}`
+            : "Unable to update project asset index.",
+      };
+    }
+
     return {
       success: true,
       assetId,
@@ -936,9 +1086,6 @@ export async function deleteMediaAsset(input: {
 
   try {
     await deleteDurableMediaObject(record.objectKey);
-    await storage.delete(metadataKey(input.assetId));
-
-    return { success: true };
   } catch (error) {
     return {
       success: false,
@@ -949,4 +1096,43 @@ export async function deleteMediaAsset(input: {
           : "Unable to delete media asset.",
     };
   }
+
+  try {
+    await storage.delete(metadataKey(input.assetId));
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_DELETE_FAILED",
+      error:
+        error instanceof Error
+          ? `Unable to delete media asset metadata: ${error.message}`
+          : "Unable to delete media asset metadata.",
+    };
+  }
+
+  try {
+    const indexKey = projectAssetIndexKey(
+      record.ownerUserId,
+      record.projectId,
+    );
+    const existing = await storage.get<string[]>(indexKey);
+    if (Array.isArray(existing)) {
+      const next = existing.filter(
+        (value): value is string =>
+          typeof value === "string" && value !== input.assetId,
+      );
+      await storage.set(indexKey, next);
+    }
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_DELETE_FAILED",
+      error:
+        error instanceof Error
+          ? `Unable to update project asset index: ${error.message}`
+          : "Unable to update project asset index.",
+    };
+  }
+
+  return { success: true };
 }

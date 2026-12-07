@@ -72,7 +72,16 @@ import {
   persistMediaAsset,
   retrieveMediaAsset,
   deleteMediaAsset,
+  listProjectAssets,
 } from "@/lib/runtime/media/durable-storage";
+
+import {
+  readContentFactorySession,
+} from "@/lib/content-factory/auth";
+
+import {
+  listOwnerProjects,
+} from "@/lib/content-factory/store";
 
 interface ResolvedMediaPrincipal {
   principal: string;
@@ -1932,6 +1941,120 @@ async function executeMediaRequest(
   );
 }
 
+interface ProjectAssetSummary {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+}
+
+function toSafeProjectAsset(
+  asset: {
+    id: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    type?: string;
+    metadata?: Record<string, unknown>;
+    projectId?: string;
+    createdAt?: number;
+  },
+): ProjectAssetSummary | null {
+  if (
+    !asset ||
+    typeof asset.id !== "string" ||
+    !asset.id
+  ) {
+    return null;
+  }
+
+  const sceneId =
+    typeof asset.metadata?.sceneId === "string"
+      ? asset.metadata.sceneId
+      : undefined;
+
+  return {
+    id: asset.id,
+    mimeType:
+      typeof asset.mimeType === "string" && asset.mimeType
+        ? asset.mimeType
+        : "application/octet-stream",
+    sizeBytes:
+      typeof asset.sizeBytes === "number" &&
+      Number.isFinite(asset.sizeBytes) &&
+      asset.sizeBytes >= 0
+        ? asset.sizeBytes
+        : 0,
+    type:
+      typeof asset.type === "string" && asset.type
+        ? asset.type
+        : "file",
+    sceneId,
+    projectId:
+      typeof asset.projectId === "string"
+        ? asset.projectId
+        : "",
+    createdAt:
+      typeof asset.createdAt === "number"
+        ? asset.createdAt
+        : Date.now(),
+  };
+}
+
+async function resolveVerifiedProjectOwner(
+  request: NextRequest,
+  projectId: string,
+): Promise<
+  | {
+      ok: true;
+      ownerId: string;
+    }
+  | {
+      ok: false;
+      code: string;
+      status: number;
+      message: string;
+    }
+> {
+  const session =
+    await readContentFactorySession(request);
+
+  if (!session) {
+    return {
+      ok: false,
+      code: "CONTENT_FACTORY_UNAUTHORIZED",
+      status: 401,
+      message:
+        "A valid Content Factory session is required.",
+    };
+  }
+
+  const projects =
+    await listOwnerProjects(session.ownerId);
+
+  const project =
+    projects.find(
+      (item) => item.id === projectId,
+    );
+
+  if (!project || project.ownerId !== session.ownerId) {
+    return {
+      ok: false,
+      code: "PROJECT_NOT_FOUND",
+      status: 404,
+      message:
+        "The requested project was not found for this owner.",
+    };
+  }
+
+  return {
+    ok: true,
+    ownerId: session.ownerId,
+  };
+}
+
 export async function GET(
   request: NextRequest,
 ) {
@@ -1939,6 +2062,99 @@ export async function GET(
     resolveAlphaIdentity(
       request,
     );
+
+  const projectId =
+    request.nextUrl.searchParams.get(
+      "projectId",
+    );
+
+  if (projectId) {
+    const owner =
+      await resolveVerifiedProjectOwner(
+        request,
+        projectId,
+      );
+
+    if (!owner.ok) {
+      return jsonResponse(
+        {
+          success: false,
+          code: owner.code,
+          content: owner.message,
+        },
+        owner.status,
+      );
+    }
+
+    const listing =
+      await listProjectAssets({
+        ownerUserId: owner.ownerId,
+        projectId,
+      });
+
+    if (!listing.success) {
+      return jsonResponse(
+        {
+          success: false,
+          code:
+            listing.code ||
+            "MEDIA_PROJECT_ASSETS_UNAVAILABLE",
+          content:
+            listing.error ||
+            "Project media assets could not be listed.",
+        },
+        listing.code === "MEDIA_STORAGE_UNAVAILABLE"
+          ? 503
+          : 502,
+      );
+    }
+
+    const assets: ProjectAssetSummary[] = [];
+
+    for (const assetId of listing.assetIds) {
+      const stored =
+        await retrieveMediaAsset({
+          ownerUserId: owner.ownerId,
+          assetId,
+        });
+
+      if (!stored.success || !stored.metadata) {
+        continue;
+      }
+
+      if (
+        stored.metadata.ownerUserId !== owner.ownerId ||
+        stored.metadata.projectId !== projectId
+      ) {
+        continue;
+      }
+
+      const safe =
+        toSafeProjectAsset({
+          id: assetId,
+          mimeType: stored.contentType,
+          sizeBytes: stored.size,
+          type: stored.metadata.type,
+          metadata: stored.metadata.metadata,
+          projectId: stored.metadata.projectId,
+          createdAt: stored.metadata.createdAt,
+        });
+
+      if (safe) {
+        assets.push(safe);
+      }
+    }
+
+    assets.sort(
+      (a, b) => b.createdAt - a.createdAt,
+    );
+
+    return jsonResponse({
+      success: true,
+      projectId,
+      assets,
+    });
+  }
 
   const assetId =
     request.nextUrl.searchParams.get(

@@ -98,6 +98,60 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectAsset = {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+};
+
+type AssetsState = {
+  status: "idle" | "loading" | "success" | "error";
+  assets?: ProjectAsset[];
+  error?: string;
+};
+
+function isSafeAsset(asset: unknown): asset is ProjectAsset {
+  if (!asset || typeof asset !== "object") {
+    return false;
+  }
+
+  const record = asset as Record<string, unknown>;
+
+  return (
+    typeof record.id === "string" &&
+    record.id.length > 0 &&
+    typeof record.mimeType === "string" &&
+    typeof record.sizeBytes === "number" &&
+    typeof record.type === "string" &&
+    typeof record.projectId === "string" &&
+    typeof record.createdAt === "number"
+  );
+}
+
+function assetMediaKind(
+  asset: ProjectAsset,
+): "image" | "video" | "audio" | "other" {
+  const kind = `${asset.type} ${asset.mimeType}`.toLowerCase();
+
+  if (kind.includes("image")) {
+    return "image";
+  }
+
+  if (kind.includes("video")) {
+    return "video";
+  }
+
+  if (kind.includes("audio")) {
+    return "audio";
+  }
+
+  return "other";
+}
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +310,9 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [assets, setAssets] =
+    useState<Record<string, AssetsState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -562,6 +619,65 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "成片生成失败",
+        },
+      }));
+    }
+  }
+
+  async function loadAssets(
+    project: Project,
+  ) {
+    setAssets((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/media?projectId=${encodeURIComponent(project.id)}`,
+        {
+          cache: "no-store",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error || "项目素材读取失败",
+        );
+      }
+
+      const rawAssets: unknown = data.assets;
+
+      if (!Array.isArray(rawAssets)) {
+        throw new Error("项目素材读取失败");
+      }
+
+      const verified = rawAssets.filter(
+        (item): item is ProjectAsset =>
+          isSafeAsset(item) &&
+          item.projectId === project.id,
+      );
+
+      setAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          assets: verified,
+        },
+      }));
+    } catch (err) {
+      setAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "项目素材读取失败",
         },
       }));
     }
@@ -1233,6 +1349,25 @@ export default function ContentFactoryPage() {
 
                       <button
                         disabled={
+                          assets[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void loadAssets(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {assets[project.id]?.status ===
+                        "loading"
+                          ? "读取素材中…"
+                          : "查看项目素材"}
+                      </button>
+
+                      <button
+                        disabled={
                           renders[project.id]?.status ===
                           "loading"
                         }
@@ -1263,6 +1398,212 @@ export default function ContentFactoryPage() {
                       </button>
                     </div>
                   </div>
+
+                  {assets[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在读取项目素材…
+                    </p>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {assets[project.id]?.error ||
+                        "项目素材读取失败"}
+                    </p>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "success" &&
+                    (assets[project.id]?.assets
+                      ?.length ?? 0) === 0 && (
+                    <p
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f9fafb",
+                        color: "#667085",
+                        fontSize: 13,
+                      }}
+                    >
+                      该项目还没有已持久化的素材。
+                    </p>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "success" &&
+                    (assets[project.id]?.assets
+                      ?.length ?? 0) > 0 && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 10px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#344054",
+                        }}
+                      >
+                        项目素材
+                      </p>
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gap: 10,
+                        }}
+                      >
+                        {(assets[project.id]?.assets ?? []).map(
+                          (asset) => {
+                            const kind =
+                              assetMediaKind(asset);
+                            const src = `/api/media?assetId=${encodeURIComponent(
+                              asset.id,
+                            )}`;
+
+                            return (
+                              <div
+                                key={asset.id}
+                                style={{
+                                  border:
+                                    "1px solid #e4e7ec",
+                                  borderRadius: 12,
+                                  padding: 12,
+                                  background: "#fafbfc",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    justifyContent:
+                                      "space-between",
+                                    alignItems:
+                                      "center",
+                                    gap: 8,
+                                    marginBottom: 8,
+                                  }}
+                                >
+                                  <strong
+                                    style={{
+                                      fontSize: 13,
+                                      color: "#182230",
+                                    }}
+                                  >
+                                    {asset.type ||
+                                      asset.mimeType}
+                                  </strong>
+
+                                  <span
+                                    style={{
+                                      fontSize: 12,
+                                      color: "#475467",
+                                      background: "#f2f4f7",
+                                      borderRadius: 20,
+                                      padding: "3px 9px",
+                                    }}
+                                  >
+                                    {Math.max(
+                                      1,
+                                      Math.round(
+                                        asset.sizeBytes /
+                                          1024,
+                                      ),
+                                    )}{" "}
+                                    KB
+                                  </span>
+                                </div>
+
+                                {kind === "image" && (
+                                  <img
+                                    src={src}
+                                    alt={asset.type || "项目素材"}
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      background: "#000",
+                                    }}
+                                  />
+                                )}
+
+                                {kind === "video" && (
+                                  <video
+                                    controls
+                                    preload="metadata"
+                                    src={src}
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      background: "#000",
+                                    }}
+                                  />
+                                )}
+
+                                {kind === "audio" && (
+                                  <audio
+                                    controls
+                                    preload="metadata"
+                                    src={src}
+                                    style={{
+                                      width: "100%",
+                                    }}
+                                  />
+                                )}
+
+                                <a
+                                  href={src}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display:
+                                      "inline-block",
+                                    marginTop: 10,
+                                    padding: "7px 11px",
+                                    borderRadius: 10,
+                                    background: "#f2f4f7",
+                                    color: "#344054",
+                                    fontSize: 13,
+                                    fontWeight: 650,
+                                    textDecoration: "none",
+                                  }}
+                                >
+                                  下载素材
+                                </a>
+                              </div>
+                            );
+                          },
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {plans[project.id]?.status ===
                     "loading" && (

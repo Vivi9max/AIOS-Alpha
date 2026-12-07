@@ -412,6 +412,124 @@ export async function reserveExecutionUsageAtomic(
   };
 }
 
+export interface AtomicProjectAssetIndexResult {
+  assetIds: string[];
+  added: boolean;
+  removed: boolean;
+}
+
+const ADD_PROJECT_ASSET_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "local list = {}",
+  "if raw then local ok, parsed = pcall(cjson.decode, raw); if ok and type(parsed) == 'table' then list = parsed end end",
+  "local target = ARGV[1]",
+  "local found = false",
+  "for _, item in ipairs(list) do if item == target then found = true end end",
+  "if not found then table.insert(list, target) end",
+  "redis.call('SET', KEYS[1], cjson.encode(list))",
+  "return cjson.encode(list)",
+].join("\n");
+
+const REMOVE_PROJECT_ASSET_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "if not raw then return cjson.encode({}) end",
+  "local ok, list = pcall(cjson.decode, raw)",
+  "if not ok or type(list) ~= 'table' then return cjson.encode({}) end",
+  "local target = ARGV[1]",
+  "local nextList = {}",
+  "for _, item in ipairs(list) do if item ~= target then table.insert(nextList, item) end end",
+  "redis.call('SET', KEYS[1], cjson.encode(nextList))",
+  "return cjson.encode(nextList)",
+].join("\n");
+
+function parseAssetIdList(
+  value: unknown,
+): string[] {
+  if (typeof value !== "string") {
+    return [];
+  }
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const ids: string[] = [];
+
+  for (const item of parsed) {
+    if (typeof item === "string" && item.length > 0 && !seen.has(item)) {
+      seen.add(item);
+      ids.push(item);
+    }
+  }
+
+  return ids;
+}
+
+export async function addProjectAssetIndexAtomic(
+  key: string,
+  assetId: string,
+): Promise<AtomicProjectAssetIndexResult> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      ADD_PROJECT_ASSET_INDEX_SCRIPT,
+      "1",
+      key,
+      assetId,
+    ]);
+
+  const assetIds = parseAssetIdList(result);
+
+  return {
+    assetIds,
+    added: assetIds.includes(assetId),
+    removed: false,
+  };
+}
+
+export async function removeProjectAssetIndexAtomic(
+  key: string,
+  assetId: string,
+): Promise<AtomicProjectAssetIndexResult> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      REMOVE_PROJECT_ASSET_INDEX_SCRIPT,
+      "1",
+      key,
+      assetId,
+    ]);
+
+  const assetIds = parseAssetIdList(result);
+
+  return {
+    assetIds,
+    added: false,
+    removed: !assetIds.includes(assetId),
+  };
+}
+
+export async function getProjectAssetIndex(
+  key: string,
+): Promise<string[]> {
+  const result =
+    await executeRedis<string | null>([
+      "get",
+      key,
+    ]);
+
+  return parseAssetIdList(result);
+}
+
 export const redisStorage: StorageAdapter = {
   mode: "redis",
 
