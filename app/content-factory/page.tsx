@@ -98,6 +98,82 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectAsset = {
+  id: string;
+  type: string;
+  mimeType?: string;
+  createdAt?: number;
+  previewUrl?: string;
+  downloadUrl?: string;
+};
+
+type ProjectAssetsState = {
+  status: "idle" | "loading" | "success" | "error";
+  assets?: ProjectAsset[];
+  error?: string;
+};
+
+function extractProjectAssets(
+  data: Record<string, unknown>,
+): ProjectAsset[] {
+  const raw = Array.isArray(data.assets)
+    ? data.assets
+    : Array.isArray(data.data)
+      ? (data.data as unknown[])
+      : [];
+
+  const assets: ProjectAsset[] = [];
+
+  for (const item of raw) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+
+    const record = item as Record<string, unknown>;
+
+    const id =
+      typeof record.id === "string"
+        ? record.id
+        : typeof record.assetId === "string"
+          ? record.assetId
+          : "";
+
+    if (!id) {
+      continue;
+    }
+
+    const type =
+      typeof record.type === "string"
+        ? record.type
+        : typeof record.kind === "string"
+          ? record.kind
+          : "";
+
+    const mimeType =
+      typeof record.mimeType === "string"
+        ? record.mimeType
+        : undefined;
+
+    const createdAt =
+      typeof record.createdAt === "number"
+        ? record.createdAt
+        : undefined;
+
+    const mediaUrl = `/api/media?assetId=${encodeURIComponent(id)}`;
+
+    assets.push({
+      id,
+      type,
+      mimeType,
+      createdAt,
+      previewUrl: mediaUrl,
+      downloadUrl: mediaUrl,
+    });
+  }
+
+  return assets;
+}
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +332,9 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [projectAssets, setProjectAssets] =
+    useState<Record<string, ProjectAssetsState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -562,6 +641,60 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "成片生成失败",
+        },
+      }));
+    }
+  }
+
+  async function loadProjectAssets(
+    project: Project,
+  ) {
+    setProjectAssets((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/media?projectId=${encodeURIComponent(project.id)}`,
+        {
+          cache: "no-store",
+        },
+      );
+
+      const data = (await response.json()) as Record<
+        string,
+        unknown
+      >;
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          typeof data.error === "string"
+            ? data.error
+            : "项目素材读取失败",
+        );
+      }
+
+      const assets = extractProjectAssets(data);
+
+      setProjectAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          assets,
+        },
+      }));
+    } catch (err) {
+      setProjectAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "项目素材读取失败",
         },
       }));
     }
@@ -1214,6 +1347,25 @@ export default function ContentFactoryPage() {
                     >
                       <button
                         disabled={
+                          projectAssets[project.id]
+                            ?.status === "loading"
+                        }
+                        onClick={() =>
+                          void loadProjectAssets(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {projectAssets[project.id]?.status ===
+                        "loading"
+                          ? "素材加载中…"
+                          : "查看项目素材"}
+                      </button>
+
+                      <button
+                        disabled={
                           plans[project.id]?.status ===
                           "loading"
                         }
@@ -1263,6 +1415,207 @@ export default function ContentFactoryPage() {
                       </button>
                     </div>
                   </div>
+
+                  {projectAssets[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在读取项目素材…
+                    </p>
+                  )}
+
+                  {projectAssets[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {projectAssets[project.id]?.error ||
+                        "项目素材读取失败"}
+                    </p>
+                  )}
+
+                  {projectAssets[project.id]?.status ===
+                    "success" && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      {(projectAssets[project.id]?.assets || [])
+                        .length === 0 ? (
+                        <p
+                          style={{
+                            color: "#667085",
+                            fontSize: 13,
+                            margin: 0,
+                          }}
+                        >
+                          该项目暂无已生成的素材资产。
+                        </p>
+                      ) : (
+                        <div
+                          style={{
+                            display: "grid",
+                            gap: 12,
+                          }}
+                        >
+                          {(projectAssets[project.id]?.assets ||
+                            []).map((asset) => {
+                            const mime = (
+                              asset.mimeType || ""
+                            ).toLowerCase();
+                            const kind = (
+                              asset.type || ""
+                            ).toLowerCase();
+
+                            const isImage =
+                              mime.startsWith("image/") ||
+                              kind.includes("image");
+                            const isAudio =
+                              mime.startsWith("audio/") ||
+                              kind.includes("audio");
+                            const isVideo =
+                              mime.startsWith("video/") ||
+                              kind.includes("video");
+
+                            return (
+                              <div
+                                key={asset.id}
+                                style={{
+                                  border:
+                                    "1px solid #e4e7ec",
+                                  borderRadius: 12,
+                                  padding: 12,
+                                  background: "#fafbfc",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    justifyContent:
+                                      "space-between",
+                                    alignItems: "center",
+                                    gap: 8,
+                                    marginBottom: 8,
+                                  }}
+                                >
+                                  <strong
+                                    style={{
+                                      fontSize: 13,
+                                      color: "#182230",
+                                    }}
+                                  >
+                                    {asset.type ||
+                                      "素材"}
+                                  </strong>
+
+                                  {typeof asset.createdAt ===
+                                    "number" && (
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color: "#98a2b3",
+                                      }}
+                                    >
+                                      {new Date(
+                                        asset.createdAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {isImage &&
+                                  asset.previewUrl && (
+                                    <img
+                                      src={asset.previewUrl}
+                                      alt={
+                                        asset.type ||
+                                        "项目素材"
+                                      }
+                                      style={{
+                                        width: "100%",
+                                        borderRadius: 10,
+                                        display: "block",
+                                      }}
+                                    />
+                                  )}
+
+                                {isAudio &&
+                                  asset.previewUrl && (
+                                    <audio
+                                      controls
+                                      preload="metadata"
+                                      src={asset.previewUrl}
+                                      style={{
+                                        width: "100%",
+                                      }}
+                                    />
+                                  )}
+
+                                {isVideo &&
+                                  asset.previewUrl && (
+                                    <video
+                                      controls
+                                      preload="metadata"
+                                      playsInline
+                                      src={asset.previewUrl}
+                                      style={{
+                                        width: "100%",
+                                        borderRadius: 10,
+                                        background: "#000",
+                                      }}
+                                    />
+                                  )}
+
+                                {asset.downloadUrl && (
+                                  <a
+                                    href={asset.downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{
+                                      display:
+                                        "inline-block",
+                                      marginTop: 10,
+                                      padding: "7px 11px",
+                                      borderRadius: 10,
+                                      background: "#f2f4f7",
+                                      color: "#344054",
+                                      fontSize: 12,
+                                      fontWeight: 650,
+                                      textDecoration: "none",
+                                    }}
+                                  >
+                                    下载素材
+                                  </a>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {plans[project.id]?.status ===
                     "loading" && (

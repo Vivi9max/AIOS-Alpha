@@ -4,6 +4,10 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 
 import { storage } from "@/lib/server-storage";
+import {
+  addMediaProjectIndexAssetAtomic,
+  removeMediaProjectIndexAssetAtomic,
+} from "@/lib/server-storage/redis";
 
 const SESSION_COOKIE = "aios-media-session";
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
@@ -722,6 +726,10 @@ function createAssetId(): string {
   return crypto.randomUUID().replace(/-/g, "");
 }
 
+function normalizeProjectId(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 100) || "default";
+}
+
 function normalizeOwnerId(ownerUserId: string): string {
   const owner = safePrincipal(ownerUserId);
   if (!owner) {
@@ -789,9 +797,9 @@ export async function persistMediaAsset(input: {
   }
 
   const assetId = createAssetId();
-  const projectId = (input.projectId || input.sceneId || "default")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 100) || "default";
+  const projectId = normalizeProjectId(
+    input.projectId || input.sceneId || "default",
+  );
 
   const objectKey =
     `media/${ownerUserId}/${projectId}/${assetId}`;
@@ -825,6 +833,36 @@ export async function persistMediaAsset(input: {
         // Best-effort cleanup if metadata commit fails.
       }
       throw error;
+    }
+
+    // Atomic project index update. Only Redis mode supports atomicity.
+    // Memory mode must not silently claim atomic index behavior.
+    if (storage.mode === "redis") {
+      try {
+        const indexed = await addMediaProjectIndexAssetAtomic({
+          ownerUserId,
+          projectId,
+          assetId,
+        });
+
+        if (!indexed) {
+          throw new Error(
+            "Atomic media project index update was not applied.",
+          );
+        }
+      } catch (error) {
+        try {
+          await storage.delete(metadataKey(assetId));
+        } catch {
+          // Best-effort metadata cleanup if index commit fails.
+        }
+        try {
+          await deleteDurableMediaObject(objectKey);
+        } catch {
+          // Best-effort R2 cleanup if index commit fails.
+        }
+        throw error;
+      }
     }
 
     return {
@@ -913,6 +951,111 @@ export async function retrieveMediaAsset(input: {
   }
 }
 
+export interface PublicMediaAssetMetadata {
+  id: string;
+  type: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+  sceneId?: string;
+}
+
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets?: PublicMediaAssetMetadata[];
+  code?: string;
+  error?: string;
+}> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_OWNER_INVALID",
+      error: "A valid project owner identity is required.",
+    };
+  }
+
+  const projectId = normalizeProjectId(input.projectId);
+  if (!projectId) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_ID_INVALID",
+      error: "A valid project identifier is required.",
+    };
+  }
+
+  if (storage.mode !== "redis") {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_INDEX_UNSUPPORTED",
+      error:
+        "Project media asset indexing requires Redis storage mode.",
+    };
+  }
+
+  let assetIds: string[];
+
+  try {
+    assetIds = await listMediaProjectIndexAssetIds({
+      ownerUserId: owner,
+      projectId,
+    });
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_INDEX_READ_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to read project media index.",
+    };
+  }
+
+  const assets: PublicMediaAssetMetadata[] = [];
+
+  for (const assetId of assetIds) {
+    if (!/^[a-f0-9]{32}$/.test(assetId)) continue;
+
+    let record: DurableMediaAssetRecord | null;
+    try {
+      record = await storage.get<DurableMediaAssetRecord>(
+        metadataKey(assetId),
+      );
+    } catch {
+      continue;
+    }
+
+    if (
+      !record ||
+      record.id !== assetId ||
+      record.ownerUserId !== owner ||
+      record.projectId !== projectId ||
+      !isTrustedObjectKey(record.objectKey)
+    ) {
+      continue;
+    }
+
+    assets.push({
+      id: record.id,
+      type: record.type,
+      mimeType: record.mimeType,
+      sizeBytes: record.sizeBytes,
+      createdAt: record.createdAt,
+      ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+    });
+  }
+
+  assets.sort((a, b) => b.createdAt - a.createdAt);
+
+  return {
+    success: true,
+    assets,
+  };
+}
+
 export async function deleteMediaAsset(input: {
   ownerUserId: string;
   assetId: string;
@@ -937,6 +1080,23 @@ export async function deleteMediaAsset(input: {
   try {
     await deleteDurableMediaObject(record.objectKey);
     await storage.delete(metadataKey(input.assetId));
+
+    if (storage.mode === "redis") {
+      const removed = await removeMediaProjectIndexAssetAtomic({
+        ownerUserId: record.ownerUserId,
+        projectId: record.projectId,
+        assetId: record.id,
+      });
+
+      if (!removed) {
+        return {
+          success: false,
+          code: "MEDIA_ASSET_INDEX_DELETE_FAILED",
+          error:
+            "Media asset was deleted but the project index could not be updated.",
+        };
+      }
+    }
 
     return { success: true };
   } catch (error) {

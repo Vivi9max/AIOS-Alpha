@@ -297,15 +297,72 @@ function publicMediaAsset(
   };
 }
 
+function isSafeIdentifierSegment(
+  value: string,
+): boolean {
+  return /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+}
+
+function resolveContentFactoryProjectOwner(
+  request: NextRequest,
+  projectId: string,
+): {
+  ok: boolean;
+  ownerId?: string;
+  error?: string;
+} {
+  if (
+    !projectId ||
+    !isSafeIdentifierSegment(projectId)
+  ) {
+    return {
+      ok: false,
+      error: "Invalid Content Factory project identifier.",
+    };
+  }
+
+  const header =
+    request.headers.get("x-aios-content-factory-owner");
+
+  if (!header) {
+    return {
+      ok: false,
+      error:
+        "Content Factory project owner could not be verified for media persistence.",
+    };
+  }
+
+  const ownerId = header.trim();
+
+  if (!ownerId || !isSafeIdentifierSegment(ownerId)) {
+    return {
+      ok: false,
+      error:
+        "Content Factory project owner could not be verified for media persistence.",
+    };
+  }
+
+  return {
+    ok: true,
+    ownerId,
+  };
+}
+
 async function persistMediaAssets(
   mediaPrincipal: string,
   assets: MediaAsset[],
   projectId: string,
+  projectOwnerId?: string,
 ): Promise<{
   success: boolean;
   assets: Map<string, MediaAsset>;
   error?: string;
 }> {
+  const effectiveOwner =
+    projectOwnerId && projectOwnerId.trim()
+      ? projectOwnerId.trim()
+      : mediaPrincipal;
+
   const persisted = new Map<string, MediaAsset>();
   const createdAssetIds: string[] = [];
 
@@ -325,7 +382,7 @@ async function persistMediaAssets(
           : undefined;
 
       const result = await persistMediaAsset({
-        ownerUserId: mediaPrincipal,
+        ownerUserId: effectiveOwner,
         localPath: asset.storageKey,
         type: asset.type,
         sceneId,
@@ -354,7 +411,7 @@ async function persistMediaAssets(
       createdAssetIds.map(async (assetId) => {
         try {
           await deleteMediaAsset({
-            ownerUserId: mediaPrincipal,
+            ownerUserId: effectiveOwner,
             assetId,
           });
         } catch {
@@ -1359,6 +1416,7 @@ async function executeComposerPipeline(
   mediaPrincipal: string,
   userId: string,
   locale: string,
+  projectOwnerId?: string,
 ): Promise<Record<string, unknown>> {
   const operation =
     resolveOperation(
@@ -1592,6 +1650,7 @@ async function executeComposerPipeline(
         mediaPrincipal,
         generation.assets,
         initialProject.project.id,
+        projectOwnerId,
       );
 
     if (!partialPersistence.success) {
@@ -1739,6 +1798,7 @@ async function executeComposerPipeline(
       mediaPrincipal,
       generation.assets,
       initialProject.project.id,
+      projectOwnerId,
     );
 
   if (!generationPersistence.success) {
@@ -1832,6 +1892,7 @@ async function executeComposerPipeline(
       mediaPrincipal,
       [render.result.outputAsset],
       initialProject.project.id,
+      projectOwnerId,
     );
 
     if (!outputPersistence.success) {
@@ -1897,6 +1958,7 @@ async function executeMediaRequest(
   mediaPrincipal: string,
   userId: string,
   locale: string,
+  projectOwnerId?: string,
 ): Promise<Record<string, unknown>> {
   const operation =
     resolveOperation(
@@ -1929,6 +1991,7 @@ async function executeMediaRequest(
     mediaPrincipal,
     userId,
     locale,
+    projectOwnerId,
   );
 }
 
@@ -2703,6 +2766,48 @@ export async function POST(
       }
     }
 
+    let verifiedProjectOwnerId: string | undefined;
+
+    if (isPaidMediaOperation(operation)) {
+      const requestedProjectId =
+        asString(body.projectId) ||
+        asString((body as Record<string, unknown>).projectID);
+
+      if (requestedProjectId) {
+        const resolvedOwner =
+          resolveContentFactoryProjectOwner(
+            request,
+            requestedProjectId,
+          );
+
+        if (!resolvedOwner.ok || !resolvedOwner.ownerId) {
+          return applyIdentityCookie(
+            jsonResponse(
+              {
+                success: false,
+                code: "MEDIA_PROJECT_OWNER_UNRESOLVED",
+                content:
+                  resolvedOwner.error ||
+                  "Content Factory project owner could not be verified for media persistence.",
+                operation,
+                userId: identity.userId,
+                runtime: APP_CONFIG.runtimeId,
+                runtimeStage: APP_CONFIG.stage,
+                runtimeVersion: APP_CONFIG.version,
+                runtimeRelease: APP_CONFIG.release,
+                latencyMs: Date.now() - startedAt,
+                timestamp: Date.now(),
+              },
+              403,
+            ),
+            identity.userId,
+          );
+        }
+
+        verifiedProjectOwnerId = resolvedOwner.ownerId;
+      }
+    }
+
     const result =
       await runWithUserContext(
         identity.userId,
@@ -2712,6 +2817,7 @@ export async function POST(
             mediaSession.principal,
             identity.userId,
             locale,
+            verifiedProjectOwnerId,
           ),
       );
 
