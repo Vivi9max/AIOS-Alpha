@@ -116,6 +116,97 @@ type Result = {
   missingEvidence?: string[];
 };
 
+type BranchOption = {
+  name: string;
+  protected?: boolean;
+  commitSha?: string;
+};
+
+type BranchesResult = {
+  ok?: boolean;
+  success?: boolean;
+  code?: string;
+  error?: string;
+  message?: string;
+  repository?: string;
+  branches?: unknown;
+  branch?: string;
+  createdBranch?: string;
+  created?: boolean;
+  commitSha?: string;
+};
+
+function normalizeBranchOptions(
+  value: unknown,
+): BranchOption[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const options: BranchOption[] = [];
+
+  for (const entry of value) {
+    let option: BranchOption | null = null;
+
+    if (typeof entry === "string") {
+      const name = entry.trim();
+
+      if (name) {
+        option = { name };
+      }
+    } else if (
+      entry &&
+      typeof entry === "object"
+    ) {
+      const record =
+        entry as Record<string, unknown>;
+
+      const rawName =
+        record.name ??
+        record.branch ??
+        record.ref;
+
+      if (typeof rawName === "string") {
+        const name = rawName.trim();
+
+        if (name) {
+          option = { name };
+
+          if (
+            typeof record.protected ===
+            "boolean"
+          ) {
+            option.protected =
+              record.protected;
+          }
+
+          if (
+            typeof record.commitSha ===
+            "string"
+          ) {
+            option.commitSha =
+              record.commitSha;
+          }
+        }
+      }
+    }
+
+    if (!option) {
+      continue;
+    }
+
+    if (seen.has(option.name)) {
+      continue;
+    }
+
+    seen.add(option.name);
+    options.push(option);
+  }
+
+  return options;
+}
+
 const DEFAULT_OBJECTIVE =
   "例如：把 /cn 页面做成正常用户可用的 AIOS CN 工作区，并保持现有 API 与 Founder 权限边界不变。";
 
@@ -277,6 +368,30 @@ export default function FounderAutonomousDevelopmentPage() {
 
   const [running, setRunning] =
     useState(false);
+
+  const [branches, setBranches] =
+    useState<BranchOption[]>([]);
+
+  const [branchesLoading, setBranchesLoading] =
+    useState(false);
+
+  const [branchesError, setBranchesError] =
+    useState("");
+
+  const [selectedBranch, setSelectedBranch] =
+    useState("");
+
+  const [taskBranch, setTaskBranch] =
+    useState("");
+
+  const [newBranchName, setNewBranchName] =
+    useState("");
+
+  const [creatingBranch, setCreatingBranch] =
+    useState(false);
+
+  const [createBranchError, setCreateBranchError] =
+    useState("");
 
   const [result, setResult] =
     useState<Result | null>(null);
@@ -843,12 +958,220 @@ export default function FounderAutonomousDevelopmentPage() {
     }
   };
 
+  const loadBranches = async (
+    key: string,
+  ) => {
+    const trimmedKey = key.trim();
+
+    if (!trimmedKey) {
+      setBranchesError(
+        "请输入 Founder Access Key 后再加载分支。",
+      );
+      return;
+    }
+
+    setBranchesLoading(true);
+    setBranchesError("");
+
+    try {
+      const response =
+        await fetch(
+          "/api/founder/autonomous-development/branches",
+          {
+            method: "GET",
+            cache: "no-store",
+            signal: AbortSignal.timeout(30_000),
+            headers: getHeaders(trimmedKey),
+          },
+        );
+
+      let data: BranchesResult = {};
+
+      try {
+        data =
+          (await response.json()) as BranchesResult;
+      } catch {
+        data = {
+          ok: false,
+          success: false,
+          code:
+            "AUTONOMOUS_BRANCHES_RESPONSE_INVALID",
+          error:
+            "AIOS returned an invalid branches response.",
+        };
+      }
+
+      if (!response.ok) {
+        if (
+          data.code ===
+            "FOUNDER_UNAUTHORIZED" ||
+          data.code ===
+            "FOUNDER_NOT_CONFIGURED"
+        ) {
+          clearFounderSession();
+        }
+
+        setBranches([]);
+        setBranchesError(
+          data.error ||
+            `Branch request failed (${response.status})`,
+        );
+        return;
+      }
+
+      const options =
+        normalizeBranchOptions(
+          data.branches,
+        );
+
+      setBranches(options);
+
+      setSelectedBranch((previous) => {
+        if (
+          previous &&
+          options.some(
+            (option) =>
+              option.name === previous,
+          )
+        ) {
+          return previous;
+        }
+
+        if (
+          data.branch &&
+          options.some(
+            (option) =>
+              option.name === data.branch,
+          )
+        ) {
+          return data.branch;
+        }
+
+        return options[0]?.name ?? "";
+      });
+
+      if (options.length === 0) {
+        setBranchesError(
+          "AIOS 未返回任何可用分支。",
+        );
+      }
+    } catch (branchError) {
+      setBranches([]);
+      setBranchesError(
+        branchError instanceof Error
+          ? branchError.message
+          : "Branch request failed.",
+      );
+    } finally {
+      setBranchesLoading(false);
+    }
+  };
+
+  const handleCreateBranch = async () => {
+    const key =
+      accessKey.trim();
+
+    const name =
+      newBranchName.trim();
+
+    if (!key) {
+      setCreateBranchError(
+        "请输入 Founder Access Key。",
+      );
+      return;
+    }
+
+    if (!name) {
+      setCreateBranchError(
+        "请输入新分支名称。",
+      );
+      return;
+    }
+
+    setCreatingBranch(true);
+    setCreateBranchError("");
+
+    try {
+      const response =
+        await fetch(
+          "/api/founder/autonomous-development/branches",
+          {
+            method: "POST",
+            cache: "no-store",
+            signal: AbortSignal.timeout(30_000),
+            headers: getHeaders(key),
+            body: JSON.stringify({
+              name,
+              branch: name,
+            }),
+          },
+        );
+
+      let data: BranchesResult = {};
+
+      try {
+        data =
+          (await response.json()) as BranchesResult;
+      } catch {
+        data = {
+          ok: false,
+          success: false,
+          code:
+            "AUTONOMOUS_BRANCHES_RESPONSE_INVALID",
+          error:
+            "AIOS returned an invalid branch creation response.",
+        };
+      }
+
+      if (!response.ok) {
+        if (
+          data.code ===
+            "FOUNDER_UNAUTHORIZED" ||
+          data.code ===
+            "FOUNDER_NOT_CONFIGURED"
+        ) {
+          clearFounderSession();
+        }
+
+        setCreateBranchError(
+          data.error ||
+            `Branch creation failed (${response.status})`,
+        );
+        return;
+      }
+
+      setNewBranchName("");
+
+      await loadBranches(key);
+
+      const createdName =
+        data.createdBranch ??
+        data.branch ??
+        name;
+
+      if (createdName) {
+        setSelectedBranch(createdName);
+      }
+    } catch (createError) {
+      setCreateBranchError(
+        createError instanceof Error
+          ? createError.message
+          : "Branch creation failed.",
+      );
+    } finally {
+      setCreatingBranch(false);
+    }
+  };
+
   const handleRun = async () => {
     const key =
       accessKey.trim();
 
     const requestObjective =
       objective.trim();
+
+    const requestBranch =
+      selectedBranch.trim();
 
     if (!key) {
       setError(
@@ -860,6 +1183,13 @@ export default function FounderAutonomousDevelopmentPage() {
     if (!requestObjective) {
       setError(
         "请先告诉 AIOS 你想实现什么，不需要填写 Target Path。",
+      );
+      return;
+    }
+
+    if (!requestBranch) {
+      setError(
+        "请先选择要执行任务的目标分支。",
       );
       return;
     }
@@ -908,6 +1238,8 @@ export default function FounderAutonomousDevelopmentPage() {
                 "autonomous",
               objective:
                 requestObjective,
+              branch:
+                requestBranch,
             }),
           },
         );
@@ -969,6 +1301,12 @@ export default function FounderAutonomousDevelopmentPage() {
       pollRoundsRef.current =
         0;
 
+      setTaskBranch(
+        data.task?.branch ??
+          data.branch ??
+          "",
+      );
+
       schedulePoll(
         key,
         taskId,
@@ -1015,6 +1353,10 @@ export default function FounderAutonomousDevelopmentPage() {
                 recoveredTask.id;
 
               pollRoundsRef.current = 0;
+
+              setTaskBranch(
+                recoveredTask.branch ?? "",
+              );
 
               setResult({
                 ...recoveryData,
@@ -1273,6 +1615,225 @@ export default function FounderAutonomousDevelopmentPage() {
               outline: "none",
             }}
           />
+
+          <div
+            style={{
+              marginTop: 12,
+              padding: 11,
+              borderRadius: 10,
+              background: "#f8fafc",
+              border:
+                "1px solid #e2e8f0",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent:
+                  "space-between",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <div
+                style={{
+                  color: "#64748b",
+                  fontSize: 10,
+                  fontWeight: 850,
+                  letterSpacing:
+                    "0.08em",
+                }}
+              >
+                TARGET BRANCH
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  void loadBranches(
+                    accessKey,
+                  )
+                }
+                disabled={
+                  running ||
+                  branchesLoading
+                }
+                style={{
+                  padding: "5px 9px",
+                  borderRadius: 7,
+                  border:
+                    "1px solid #cbd5e1",
+                  background:
+                    branchesLoading
+                      ? "#f1f5f9"
+                      : "#ffffff",
+                  color: "#334155",
+                  fontSize: 9,
+                  fontWeight: 850,
+                  cursor:
+                    running ||
+                    branchesLoading
+                      ? "default"
+                      : "pointer",
+                }}
+              >
+                {branchesLoading
+                  ? "LOADING BRANCHES..."
+                  : "REFRESH BRANCHES"}
+              </button>
+            </div>
+
+            <select
+              value={selectedBranch}
+              onChange={(event) =>
+                setSelectedBranch(
+                  event.target.value,
+                )
+              }
+              disabled={
+                running ||
+                branchesLoading ||
+                branches.length === 0
+              }
+              style={{
+                width: "100%",
+                marginTop: 8,
+                padding: "9px 10px",
+                borderRadius: 9,
+                border:
+                  "1px solid #cbd5e1",
+                background:
+                  running ||
+                  branches.length === 0
+                    ? "#f8fafc"
+                    : "#ffffff",
+                color: "#111827",
+                fontSize: 11,
+                outline: "none",
+              }}
+            >
+              {branches.length === 0 && (
+                <option value="">
+                  {branchesLoading
+                    ? "Loading branches..."
+                    : "No branches available"}
+                </option>
+              )}
+
+              {branches.map((option) => (
+                <option
+                  key={option.name}
+                  value={option.name}
+                >
+                  {option.name}
+                  {option.protected
+                    ? " (protected)"
+                    : ""}
+                </option>
+              ))}
+            </select>
+
+            {branchesError && (
+              <div
+                style={{
+                  marginTop: 7,
+                  color: "#b91c1c",
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                  overflowWrap:
+                    "anywhere",
+                }}
+              >
+                {branchesError}
+              </div>
+            )}
+
+            <div
+              style={{
+                display: "flex",
+                gap: 8,
+                alignItems: "center",
+                marginTop: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <input
+                value={newBranchName}
+                onChange={(event) =>
+                  setNewBranchName(
+                    event.target.value,
+                  )
+                }
+                disabled={
+                  running ||
+                  creatingBranch
+                }
+                placeholder="New branch name"
+                style={{
+                  flex: "1 1 200px",
+                  minWidth: 0,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  border:
+                    "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#111827",
+                  fontSize: 10,
+                  outline: "none",
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCreateBranch()
+                }
+                disabled={
+                  running ||
+                  creatingBranch
+                }
+                style={{
+                  flex: "0 0 auto",
+                  padding: "8px 11px",
+                  borderRadius: 8,
+                  border:
+                    "1px solid #111827",
+                  background:
+                    creatingBranch
+                      ? "#94a3b8"
+                      : "#111827",
+                  color: "#ffffff",
+                  fontSize: 10,
+                  fontWeight: 850,
+                  cursor:
+                    running ||
+                    creatingBranch
+                      ? "default"
+                      : "pointer",
+                }}
+              >
+                {creatingBranch
+                  ? "CREATING..."
+                  : "CREATE BRANCH"}
+              </button>
+            </div>
+
+            {createBranchError && (
+              <div
+                style={{
+                  marginTop: 7,
+                  color: "#b91c1c",
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                  overflowWrap:
+                    "anywhere",
+                }}
+              >
+                {createBranchError}
+              </div>
+            )}
+          </div>
 
           <div
             style={{
@@ -1544,11 +2105,13 @@ export default function FounderAutonomousDevelopmentPage() {
                       color:
                         "#334155",
                       fontSize: 10,
+                      overflowWrap:
+                        "anywhere",
                     }}
                   >
-                    {
-                      currentTask.branch
-                    }
+                    {taskBranch ||
+                      currentTask.branch ||
+                      "-"}
                   </div>
                 </div>
               </div>
