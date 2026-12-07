@@ -74,6 +74,10 @@ import {
   deleteMediaAsset,
 } from "@/lib/runtime/media/durable-storage";
 
+import {
+  resolveContentFactorySession,
+} from "@/lib/content-factory/auth";
+
 interface ResolvedMediaPrincipal {
   principal: string;
   cookieValue?: string;
@@ -276,6 +280,33 @@ async function resolveMediaPrincipal(
   };
 }
 
+interface ResolvedContentFactoryOwner {
+  ownerUserId: string;
+}
+
+async function resolveContentFactoryOwner(
+  request: NextRequest,
+): Promise<ResolvedContentFactoryOwner | null> {
+  try {
+    const session =
+      await resolveContentFactorySession(request);
+
+    if (
+      !session ||
+      typeof session.ownerUserId !== "string" ||
+      !session.ownerUserId.trim()
+    ) {
+      return null;
+    }
+
+    return {
+      ownerUserId: session.ownerUserId,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function publicMediaAsset(
   asset: MediaAsset,
   assetId: string,
@@ -298,7 +329,7 @@ function publicMediaAsset(
 }
 
 async function persistMediaAssets(
-  mediaPrincipal: string,
+  ownerUserId: string,
   assets: MediaAsset[],
   projectId: string,
 ): Promise<{
@@ -325,7 +356,7 @@ async function persistMediaAssets(
           : undefined;
 
       const result = await persistMediaAsset({
-        ownerUserId: mediaPrincipal,
+        ownerUserId,
         localPath: asset.storageKey,
         type: asset.type,
         sceneId,
@@ -354,7 +385,7 @@ async function persistMediaAssets(
       createdAssetIds.map(async (assetId) => {
         try {
           await deleteMediaAsset({
-            ownerUserId: mediaPrincipal,
+            ownerUserId,
             assetId,
           });
         } catch {
@@ -2703,13 +2734,20 @@ export async function POST(
       }
     }
 
+    const contentFactoryOwner =
+      await resolveContentFactoryOwner(request);
+
+    const mediaOwnerUserId =
+      contentFactoryOwner?.ownerUserId ||
+      mediaSession.principal;
+
     const result =
       await runWithUserContext(
         identity.userId,
         () =>
           executeMediaRequest(
             body,
-            mediaSession.principal,
+            mediaOwnerUserId,
             identity.userId,
             locale,
           ),

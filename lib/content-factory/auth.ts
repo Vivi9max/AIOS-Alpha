@@ -108,6 +108,16 @@ export function readContentFactorySession(
     return null;
   }
 
+  return verifyContentFactorySessionToken(token);
+}
+
+export function verifyContentFactorySessionToken(
+  token: string,
+): ContentFactorySession | null {
+  if (!token) {
+    return null;
+  }
+
   const parts = token.split(".");
 
   if (parts.length !== 3) {

@@ -736,6 +736,7 @@ export async function persistMediaAsset(input: {
   type: string;
   sceneId?: string;
   projectId?: string;
+  projectOwnerUserId?: string;
 }): Promise<{
   success: boolean;
   assetId?: string;
@@ -793,6 +794,23 @@ export async function persistMediaAsset(input: {
     .replace(/[^a-zA-Z0-9_-]/g, "_")
     .slice(0, 100) || "default";
 
+  const expectedProjectOwner =
+    typeof input.projectOwnerUserId === "string" &&
+    input.projectOwnerUserId.trim().length > 0
+      ? normalizeOwnerId(input.projectOwnerUserId)
+      : undefined;
+
+  if (
+    expectedProjectOwner !== undefined &&
+    expectedProjectOwner !== ownerUserId
+  ) {
+    return {
+      success: false,
+      error:
+        "Media asset owner does not match the authenticated project owner.",
+    };
+  }
+
   const objectKey =
     `media/${ownerUserId}/${projectId}/${assetId}`;
 
@@ -845,11 +863,18 @@ export async function persistMediaAsset(input: {
 async function getOwnedAsset(
   ownerUserId: string,
   assetId: string,
+  legacyOwnerUserId?: string,
 ): Promise<DurableMediaAssetRecord | null> {
   if (!/^[a-f0-9]{32}$/.test(assetId)) return null;
 
   const owner = safePrincipal(ownerUserId);
   if (!owner) return null;
+
+  const legacyOwner =
+    typeof legacyOwnerUserId === "string" &&
+    legacyOwnerUserId.trim().length > 0
+      ? safePrincipal(legacyOwnerUserId)
+      : "";
 
   const record = await storage.get<DurableMediaAssetRecord>(
     metadataKey(assetId),
@@ -857,9 +882,17 @@ async function getOwnedAsset(
 
   if (
     !record ||
-    record.ownerUserId !== owner ||
     !isTrustedObjectKey(record.objectKey)
   ) {
+    return null;
+  }
+
+  const matchesPrimaryOwner = record.ownerUserId === owner;
+  const matchesLegacyOwner =
+    legacyOwner.length > 0 &&
+    record.ownerUserId === legacyOwner;
+
+  if (!matchesPrimaryOwner && !matchesLegacyOwner) {
     return null;
   }
 
@@ -869,6 +902,7 @@ async function getOwnedAsset(
 export async function retrieveMediaAsset(input: {
   ownerUserId: string;
   assetId: string;
+  legacyOwnerUserId?: string;
 }): Promise<{
   success: boolean;
   body?: ArrayBuffer;
@@ -881,6 +915,7 @@ export async function retrieveMediaAsset(input: {
   const record = await getOwnedAsset(
     input.ownerUserId,
     input.assetId,
+    input.legacyOwnerUserId,
   );
 
   if (!record) {
@@ -916,6 +951,7 @@ export async function retrieveMediaAsset(input: {
 export async function deleteMediaAsset(input: {
   ownerUserId: string;
   assetId: string;
+  legacyOwnerUserId?: string;
 }): Promise<{
   success: boolean;
   code?: string;
@@ -924,6 +960,7 @@ export async function deleteMediaAsset(input: {
   const record = await getOwnedAsset(
     input.ownerUserId,
     input.assetId,
+    input.legacyOwnerUserId,
   );
 
   if (!record) {
