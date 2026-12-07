@@ -291,16 +291,22 @@ async function resolveContentFactoryOwner(
     const session =
       await resolveContentFactorySession(request);
 
+    if (!session) {
+      return null;
+    }
+
+    const ownerUserId: unknown =
+      (session as { ownerUserId?: unknown }).ownerUserId;
+
     if (
-      !session ||
-      typeof session.ownerUserId !== "string" ||
-      !session.ownerUserId.trim()
+      typeof ownerUserId !== "string" ||
+      !ownerUserId.trim()
     ) {
       return null;
     }
 
     return {
-      ownerUserId: session.ownerUserId,
+      ownerUserId,
     };
   } catch {
     return null;
