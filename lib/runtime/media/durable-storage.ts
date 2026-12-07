@@ -699,13 +699,13 @@ function projectAssetIndexKey(
 }
 
 function normalizeProjectId(value: string): string {
-  return (
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, "_")
-      .slice(0, 100) || "default"
-  );
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "_")
+    .slice(0, 100);
+
+  return normalized || "default";
 }
 
 function resolveMimeType(type: string, localPath: string): string {
