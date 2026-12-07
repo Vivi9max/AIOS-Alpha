@@ -900,6 +900,7 @@ export default function FounderAutonomousDevelopmentPage() {
           {
             method: "POST",
             cache: "no-store",
+            signal: AbortSignal.timeout(30_000),
             headers:
               getHeaders(key),
             body: JSON.stringify({
@@ -982,6 +983,85 @@ export default function FounderAutonomousDevelopmentPage() {
     } catch (
       requestError
     ) {
+      const timedOut =
+        requestError instanceof Error &&
+        (requestError.name === "TimeoutError" ||
+          requestError.name === "AbortError");
+
+      if (timedOut) {
+        try {
+          const recoveryResponse = await fetch(
+            `/api/founder/autonomous-development?objective=${encodeURIComponent(requestObjective)}`,
+            {
+              method: "GET",
+              cache: "no-store",
+              signal: AbortSignal.timeout(8_000),
+              headers: getHeaders(key),
+            },
+          );
+
+          if (recoveryResponse.ok) {
+            const recoveryData =
+              (await recoveryResponse.json()) as Result;
+
+            const recoveredTask =
+              recoveryData.tasks?.find(
+                (task) =>
+                  task.objective?.trim() === requestObjective,
+              );
+
+            if (recoveredTask?.id) {
+              activeTaskIdRef.current =
+                recoveredTask.id;
+
+              pollRoundsRef.current = 0;
+
+              setResult({
+                ...recoveryData,
+                ok: true,
+                success: false,
+                code: "AUTONOMOUS_DEVELOPMENT_RECOVERED",
+                objective: recoveredTask.objective,
+                repository: recoveredTask.repository,
+                branch: recoveredTask.branch,
+                taskId: recoveredTask.id,
+                status: recoveredTask.status,
+                task: recoveredTask,
+              });
+
+              setRunning(true);
+              setError("");
+
+              schedulePoll(
+                key,
+                recoveredTask.id,
+                500,
+              );
+
+              scheduleHeartbeat(
+                key,
+                recoveredTask.id,
+                1000,
+              );
+
+              return;
+            }
+          }
+        } catch {
+          // Recovery is best-effort. Do not submit another POST.
+        }
+
+        setRunning(false);
+        activeTaskIdRef.current = null;
+        clearHeartbeat();
+
+        setError(
+          "启动请求超过 30 秒，任务查询暂未找到已创建的任务。请先刷新页面并核实任务状态，不要立即重复点击 RUN，以免创建重复任务。",
+        );
+
+        return;
+      }
+
       setRunning(false);
 
       activeTaskIdRef.current =
@@ -990,8 +1070,7 @@ export default function FounderAutonomousDevelopmentPage() {
       clearHeartbeat();
 
       setError(
-        requestError instanceof
-          Error
+        requestError instanceof Error
           ? requestError.message
           : "Autonomous development request failed.",
       );
