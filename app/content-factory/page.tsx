@@ -415,6 +415,7 @@ export default function ContentFactoryPage() {
             durationSeconds:
               project.durationSeconds,
             style: project.style,
+            contentFactoryProjectId: project.id,
           }),
         },
       );
@@ -520,6 +521,7 @@ export default function ContentFactoryPage() {
             durationSeconds:
               project.durationSeconds,
             style: project.style,
+            contentFactoryProjectId: project.id,
           }),
         },
       );

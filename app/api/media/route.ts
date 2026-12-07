@@ -297,10 +297,15 @@ function publicMediaAsset(
   };
 }
 
+interface PersistMediaAssetsOptions {
+  mediaPrincipal: string;
+  projectOwnerId?: string;
+  projectId: string;
+}
+
 async function persistMediaAssets(
-  mediaPrincipal: string,
+  options: PersistMediaAssetsOptions,
   assets: MediaAsset[],
-  projectId: string,
 ): Promise<{
   success: boolean;
   assets: Map<string, MediaAsset>;
@@ -308,6 +313,10 @@ async function persistMediaAssets(
 }> {
   const persisted = new Map<string, MediaAsset>();
   const createdAssetIds: string[] = [];
+
+  const mediaPrincipal = options.mediaPrincipal;
+  const projectOwnerId = options.projectOwnerId;
+  const projectId = options.projectId;
 
   try {
     for (const asset of assets) {
@@ -326,6 +335,7 @@ async function persistMediaAssets(
 
       const result = await persistMediaAsset({
         ownerUserId: mediaPrincipal,
+        projectOwnerId,
         localPath: asset.storageKey,
         type: asset.type,
         sceneId,
@@ -355,6 +365,8 @@ async function persistMediaAssets(
         try {
           await deleteMediaAsset({
             ownerUserId: mediaPrincipal,
+            projectOwnerId,
+            projectId,
             assetId,
           });
         } catch {
@@ -1359,6 +1371,7 @@ async function executeComposerPipeline(
   mediaPrincipal: string,
   userId: string,
   locale: string,
+  projectOwnerId?: string,
 ): Promise<Record<string, unknown>> {
   const operation =
     resolveOperation(
@@ -1589,9 +1602,12 @@ async function executeComposerPipeline(
   ) {
     const partialPersistence =
       await persistMediaAssets(
-        mediaPrincipal,
+        {
+          mediaPrincipal,
+          projectOwnerId,
+          projectId: initialProject.project.id,
+        },
         generation.assets,
-        initialProject.project.id,
       );
 
     if (!partialPersistence.success) {
@@ -1736,9 +1752,12 @@ async function executeComposerPipeline(
 
   const generationPersistence =
     await persistMediaAssets(
-      mediaPrincipal,
+      {
+        mediaPrincipal,
+        projectOwnerId,
+        projectId: initialProject.project.id,
+      },
       generation.assets,
-      initialProject.project.id,
     );
 
   if (!generationPersistence.success) {
@@ -1829,9 +1848,12 @@ async function executeComposerPipeline(
 
   if (render.success && render.outputPath && render.result.outputAsset) {
     const outputPersistence = await persistMediaAssets(
-      mediaPrincipal,
+      {
+        mediaPrincipal,
+        projectOwnerId,
+        projectId: initialProject.project.id,
+      },
       [render.result.outputAsset],
-      initialProject.project.id,
     );
 
     if (!outputPersistence.success) {
@@ -1897,6 +1919,7 @@ async function executeMediaRequest(
   mediaPrincipal: string,
   userId: string,
   locale: string,
+  projectOwnerId?: string,
 ): Promise<Record<string, unknown>> {
   const operation =
     resolveOperation(
@@ -1929,6 +1952,7 @@ async function executeMediaRequest(
     mediaPrincipal,
     userId,
     locale,
+    projectOwnerId,
   );
 }
 
@@ -2703,6 +2727,21 @@ export async function POST(
       }
     }
 
+    /*
+     * C172.2.3-R1
+     *
+     * The verified Content Factory owner is the authenticated
+     * AIOS identity. It is persisted separately from the legacy
+     * signed media principal so that project-scoped asset
+     * listing and retrieval can be validated against the
+     * Content Factory owner, while legacy media-session
+     * retrieval keeps using mediaSession.principal.
+     *
+     * Never trust client-supplied owner IDs or custom headers.
+     */
+    const verifiedProjectOwnerId =
+      identity.userId;
+
     const result =
       await runWithUserContext(
         identity.userId,
@@ -2712,6 +2751,7 @@ export async function POST(
             mediaSession.principal,
             identity.userId,
             locale,
+            verifiedProjectOwnerId,
           ),
       );
 
