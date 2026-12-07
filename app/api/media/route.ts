@@ -1988,6 +1988,10 @@ export async function GET(
       await retrieveMediaAsset({
         ownerUserId: mediaSession.principal,
         projectOwnerId: identity.userId,
+        projectId:
+          request.nextUrl.searchParams.get(
+            "projectId",
+          ) || undefined,
         assetId,
       });
 
