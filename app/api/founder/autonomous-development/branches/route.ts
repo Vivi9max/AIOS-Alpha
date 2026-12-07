@@ -222,9 +222,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const branch = String(
-    body.branch || body.newBranchName || "",
-  ).trim();
+  const branch = String(body.branch || "").trim();
   const baseBranch = String(body.baseBranch || "").trim();
 
   if (
