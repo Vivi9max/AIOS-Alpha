@@ -393,7 +393,7 @@ async function executeWithHeartbeatWatchdog(
   objective: string,
   branch: string,
   accessToken?: string,
-) {
+): Promise<Awaited<ReturnType<typeof executeAutonomousDevelopmentAgent>>> {
   const intervalMs =
     getAutonomousDevelopmentHeartbeatInterval();
 
