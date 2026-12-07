@@ -2252,6 +2252,28 @@ export async function GET(
               assetId: persisted.assetId,
             });
 
+          if (
+            !persisted.success ||
+            !persisted.assetId
+          ) {
+            return jsonResponse(
+              {
+                success: false,
+                code: "MEDIA_ASSET_PERSISTENCE_FAILED",
+                content:
+                  persisted.error ||
+                  "Google Veo output could not be saved to durable storage.",
+              },
+              502,
+            );
+          }
+
+          const stored =
+            await retrieveMediaAsset({
+              ownerUserId: videoEffectivePrincipal!,
+              assetId: persisted.assetId,
+            });
+
           if (!stored.success || !stored.body) {
             try {
               await deleteMediaAsset({
