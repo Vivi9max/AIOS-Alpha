@@ -346,6 +346,158 @@ export async function releaseMarketResearchUsageAtomic(
   return result === "1";
 }
 
+export interface AtomicProjectAssetIndexResult {
+  supported: boolean;
+  assetId: string;
+  added: boolean;
+  removed: boolean;
+  total: number;
+  updatedAt: number;
+}
+
+const ADD_PROJECT_ASSET_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "local record = nil",
+  "if raw then local ok, parsed = pcall(cjson.decode, raw); if ok and type(parsed) == 'table' and type(parsed.assetIds) == 'table' then record = parsed end end",
+  "if not record then record = {assetIds={}, updatedAt=tonumber(ARGV[2])} end",
+  "local target = ARGV[1]",
+  "local found = false",
+  "for i = 1, #record.assetIds do if record.assetIds[i] == target then found = true; break end end",
+  "if not found then table.insert(record.assetIds, target) end",
+  "record.updatedAt = tonumber(ARGV[2])",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "return cjson.encode({assetId=target, added=(not found), removed=false, total=#record.assetIds, updatedAt=record.updatedAt})",
+].join("\n");
+
+const REMOVE_PROJECT_ASSET_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "if not raw then return cjson.encode({assetId=ARGV[1], added=false, removed=false, total=0, updatedAt=tonumber(ARGV[2])}) end",
+  "local ok, record = pcall(cjson.decode, raw)",
+  "if not ok or type(record) ~= 'table' or type(record.assetIds) ~= 'table' then return cjson.encode({assetId=ARGV[1], added=false, removed=false, total=0, updatedAt=tonumber(ARGV[2])}) end",
+  "local target = ARGV[1]",
+  "local nextIds = {}",
+  "local removed = false",
+  "for i = 1, #record.assetIds do local current = record.assetIds[i]; if current == target then removed = true else table.insert(nextIds, current) end end",
+  "record.assetIds = nextIds",
+  "record.updatedAt = tonumber(ARGV[2])",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "return cjson.encode({assetId=target, added=false, removed=removed, total=#nextIds, updatedAt=record.updatedAt})",
+].join("\n");
+
+export async function addProjectAssetIndexAtomic(
+  key: string,
+  assetId: string,
+  now: number,
+): Promise<AtomicProjectAssetIndexResult> {
+  if (!redisURL || !redisToken) {
+    return {
+      supported: false,
+      assetId,
+      added: false,
+      removed: false,
+      total: 0,
+      updatedAt: now,
+    };
+  }
+
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      ADD_PROJECT_ASSET_INDEX_SCRIPT,
+      "1",
+      key,
+      assetId,
+      String(now),
+    ]);
+
+  if (typeof result !== "string") {
+    throw new Error(
+      "Redis returned an invalid project asset index result.",
+    );
+  }
+
+  const parsed =
+    JSON.parse(result) as Partial<AtomicProjectAssetIndexResult>;
+
+  if (
+    typeof parsed.assetId !== "string" ||
+    typeof parsed.added !== "boolean" ||
+    typeof parsed.removed !== "boolean" ||
+    typeof parsed.total !== "number" ||
+    typeof parsed.updatedAt !== "number"
+  ) {
+    throw new Error(
+      "Redis returned an invalid project asset index record.",
+    );
+  }
+
+  return {
+    supported: true,
+    assetId: parsed.assetId,
+    added: parsed.added,
+    removed: parsed.removed,
+    total: Math.max(0, Math.floor(parsed.total)),
+    updatedAt: parsed.updatedAt,
+  };
+}
+
+export async function removeProjectAssetIndexAtomic(
+  key: string,
+  assetId: string,
+  now: number,
+): Promise<AtomicProjectAssetIndexResult> {
+  if (!redisURL || !redisToken) {
+    return {
+      supported: false,
+      assetId,
+      added: false,
+      removed: false,
+      total: 0,
+      updatedAt: now,
+    };
+  }
+
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      REMOVE_PROJECT_ASSET_INDEX_SCRIPT,
+      "1",
+      key,
+      assetId,
+      String(now),
+    ]);
+
+  if (typeof result !== "string") {
+    throw new Error(
+      "Redis returned an invalid project asset index result.",
+    );
+  }
+
+  const parsed =
+    JSON.parse(result) as Partial<AtomicProjectAssetIndexResult>;
+
+  if (
+    typeof parsed.assetId !== "string" ||
+    typeof parsed.added !== "boolean" ||
+    typeof parsed.removed !== "boolean" ||
+    typeof parsed.total !== "number" ||
+    typeof parsed.updatedAt !== "number"
+  ) {
+    throw new Error(
+      "Redis returned an invalid project asset index record.",
+    );
+  }
+
+  return {
+    supported: true,
+    assetId: parsed.assetId,
+    added: parsed.added,
+    removed: parsed.removed,
+    total: Math.max(0, Math.floor(parsed.total)),
+    updatedAt: parsed.updatedAt,
+  };
+}
+
 export interface AtomicExecutionUsageResult {
   date: string;
   count: number;
