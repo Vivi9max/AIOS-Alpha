@@ -95,7 +95,7 @@ const ALLOWED_REPOSITORY =
   "Vivi9max/AIOS-Alpha";
 
 const DEFAULT_BRANCH =
-  "main";
+  "feat/ad-branch-control-c173";
 
 function isSafeBranchName(value: string): boolean {
   const branch = value.trim();
