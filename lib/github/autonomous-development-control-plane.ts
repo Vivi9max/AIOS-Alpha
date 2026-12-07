@@ -94,8 +94,51 @@ const tasks = new Map<
 const ALLOWED_REPOSITORY =
   "Vivi9max/AIOS-Alpha";
 
-const ALLOWED_BRANCH =
+const DEFAULT_BRANCH =
   "main";
+
+function isSafeBranchName(value: string): boolean {
+  const branch = value.trim();
+  const forbiddenCharacters = [
+    " ",
+    "~",
+    "^",
+    ":",
+    "?",
+    "*",
+    "[",
+    "\\",
+  ];
+
+  if (
+    !branch ||
+    branch.length > 240 ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("//") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    branch === "@" ||
+    Array.from(branch).some(
+      (character) =>
+        forbiddenCharacters.includes(character) ||
+        character.charCodeAt(0) < 32 ||
+        character.charCodeAt(0) === 127,
+    )
+  ) {
+    return false;
+  }
+
+  return branch
+    .split("/")
+    .every(
+      (segment) =>
+        Boolean(segment) &&
+        !segment.startsWith(".") &&
+        !segment.endsWith(".lock"),
+    );
+}
 
 const MAX_TARGET_PATHS =
   6;
@@ -779,12 +822,9 @@ function assertSafeRepository(
     );
   }
 
-  if (
-    task.branch !==
-    ALLOWED_BRANCH
-  ) {
+  if (!isSafeBranchName(task.branch)) {
     throw new Error(
-      "Branch is outside the Founder development boundary.",
+      "Branch name is invalid or outside the Founder development boundary.",
     );
   }
 }
@@ -1191,6 +1231,7 @@ export function createAutonomousDevelopmentTask(
   input: {
     objective: string;
     targetPaths?: string[];
+    branch?: string;
   },
 ): AutonomousDevelopmentTask {
   const timestamp =
@@ -1207,6 +1248,18 @@ export function createAutonomousDevelopmentTask(
         [],
     );
 
+  const branch =
+    typeof input.branch === "string" &&
+    input.branch.trim()
+      ? input.branch.trim()
+      : DEFAULT_BRANCH;
+
+  if (!isSafeBranchName(branch)) {
+    throw new Error(
+      "Invalid autonomous development branch name.",
+    );
+  }
+
   const task: AutonomousDevelopmentTask =
     {
       id:
@@ -1217,8 +1270,7 @@ export function createAutonomousDevelopmentTask(
       repository:
         ALLOWED_REPOSITORY,
 
-      branch:
-        ALLOWED_BRANCH,
+      branch,
 
       targetPaths,
 
