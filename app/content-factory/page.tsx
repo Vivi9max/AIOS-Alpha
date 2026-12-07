@@ -98,6 +98,43 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectAsset = {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+};
+
+type AssetsState = {
+  status: "idle" | "loading" | "success" | "error";
+  assets?: ProjectAsset[];
+  error?: string;
+};
+
+function buildProjectAssetUrl(
+  projectId: string,
+  assetId: string,
+): string {
+  return `/api/media?projectId=${encodeURIComponent(
+    projectId,
+  )}&assetId=${encodeURIComponent(assetId)}`;
+}
+
+function isImageAsset(asset: ProjectAsset): boolean {
+  return asset.mimeType.startsWith("image/");
+}
+
+function isAudioAsset(asset: ProjectAsset): boolean {
+  return asset.mimeType.startsWith("audio/");
+}
+
+function isVideoAsset(asset: ProjectAsset): boolean {
+  return asset.mimeType.startsWith("video/");
+}
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +293,9 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [assets, setAssets] =
+    useState<Record<string, AssetsState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -553,6 +593,8 @@ export default function ContentFactoryPage() {
           videoUrl,
         },
       }));
+
+      void loadProjectAssets(project);
     } catch (err) {
       setRenders((current) => ({
         ...current,
@@ -566,6 +608,98 @@ export default function ContentFactoryPage() {
       }));
     }
   }
+
+  const loadProjectAssets = useCallback(
+    async (project: Project) => {
+      setAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "loading",
+        },
+      }));
+
+      try {
+        const response = await fetch(
+          `/api/media?projectId=${encodeURIComponent(
+            project.id,
+          )}`,
+          {
+            cache: "no-store",
+          },
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || data.success === false) {
+          throw new Error(
+            data.error || "项目资产读取失败",
+          );
+        }
+
+        const rawAssets = Array.isArray(
+          data.assets,
+        )
+          ? (data.assets as unknown[])
+          : [];
+
+        const safeAssets: ProjectAsset[] =
+          rawAssets
+            .filter(
+              (item): item is Record<
+                string,
+                unknown
+              > =>
+                typeof item === "object" &&
+                item !== null,
+            )
+            .map((item) => ({
+              id: String(item.id || ""),
+              mimeType: String(
+                item.mimeType || "",
+              ),
+              sizeBytes: Number(
+                item.sizeBytes || 0,
+              ),
+              type: String(item.type || ""),
+              sceneId:
+                typeof item.sceneId === "string"
+                  ? item.sceneId
+                  : undefined,
+              projectId: String(
+                item.projectId || project.id,
+              ),
+              createdAt: Number(
+                item.createdAt || 0,
+              ),
+            }))
+            .filter(
+              (item) =>
+                item.id.length > 0 &&
+                item.mimeType.length > 0,
+            );
+
+        setAssets((current) => ({
+          ...current,
+          [project.id]: {
+            status: "success",
+            assets: safeAssets,
+          },
+        }));
+      } catch (err) {
+        setAssets((current) => ({
+          ...current,
+          [project.id]: {
+            status: "error",
+            error:
+              err instanceof Error
+                ? err.message
+                : "项目资产读取失败",
+          },
+        }));
+      }
+    },
+    [],
+  );
 
   async function removeProject(
     id: string,
@@ -1252,6 +1386,21 @@ export default function ContentFactoryPage() {
 
                       <button
                         onClick={() =>
+                          void loadProjectAssets(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {assets[project.id]?.status ===
+                        "loading"
+                          ? "读取资产中…"
+                          : "查看项目资产"}
+                      </button>
+
+                      <button
+                        onClick={() =>
                           void removeProject(project.id)
                         }
                         style={{
@@ -1389,6 +1538,226 @@ export default function ContentFactoryPage() {
                       >
                         下载成片
                       </a>
+                    </div>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在读取项目资产…
+                    </p>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {assets[project.id]?.error ||
+                        "项目资产读取失败"}
+                    </p>
+                  )}
+
+                  {assets[project.id]?.status ===
+                    "success" && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 10px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#344054",
+                        }}
+                      >
+                        项目资产
+                      </p>
+
+                      {(
+                        assets[project.id]?.assets ||
+                        []
+                      ).length === 0 ? (
+                        <p
+                          style={{
+                            margin: 0,
+                            color: "#667085",
+                            fontSize: 13,
+                          }}
+                        >
+                          该项目还没有持久化资产。
+                        </p>
+                      ) : (
+                        <div
+                          style={{
+                            display: "grid",
+                            gap: 12,
+                          }}
+                        >
+                          {(
+                            assets[project.id]
+                              ?.assets || []
+                          ).map((asset) => {
+                            const assetUrl =
+                              buildProjectAssetUrl(
+                                project.id,
+                                asset.id,
+                              );
+
+                            return (
+                              <div
+                                key={asset.id}
+                                style={{
+                                  border:
+                                    "1px solid #e4e7ec",
+                                  borderRadius: 12,
+                                  padding: 12,
+                                  background:
+                                    "#fafbfc",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    justifyContent:
+                                      "space-between",
+                                    alignItems:
+                                      "center",
+                                    gap: 8,
+                                    marginBottom: 8,
+                                  }}
+                                >
+                                  <strong
+                                    style={{
+                                      fontSize: 13,
+                                      color:
+                                        "#182230",
+                                    }}
+                                  >
+                                    {asset.type ||
+                                      asset.mimeType}
+                                  </strong>
+
+                                  <span
+                                    style={{
+                                      fontSize: 12,
+                                      color:
+                                        "#475467",
+                                      background:
+                                        "#f2f4f7",
+                                      borderRadius: 20,
+                                      padding:
+                                        "3px 9px",
+                                    }}
+                                  >
+                                    {Math.max(
+                                      0,
+                                      Math.round(
+                                        asset.sizeBytes /
+                                          1024,
+                                      ),
+                                    )}{" "}
+                                    KB
+                                  </span>
+                                </div>
+
+                                {isImageAsset(
+                                  asset,
+                                ) && (
+                                  <img
+                                    src={assetUrl}
+                                    alt={
+                                      asset.type ||
+                                      "项目图片资产"
+                                    }
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      background:
+                                        "#fff",
+                                    }}
+                                  />
+                                )}
+
+                                {isAudioAsset(
+                                  asset,
+                                ) && (
+                                  <audio
+                                    controls
+                                    preload="metadata"
+                                    src={assetUrl}
+                                    style={{
+                                      width: "100%",
+                                    }}
+                                  />
+                                )}
+
+                                {isVideoAsset(
+                                  asset,
+                                ) && (
+                                  <video
+                                    controls
+                                    preload="metadata"
+                                    src={assetUrl}
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      background:
+                                        "#000",
+                                    }}
+                                  />
+                                )}
+
+                                <a
+                                  href={assetUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display:
+                                      "inline-block",
+                                    marginTop: 10,
+                                    padding: "7px 11px",
+                                    borderRadius: 10,
+                                    background:
+                                      "#f2f4f7",
+                                    color: "#344054",
+                                    fontSize: 13,
+                                    fontWeight: 650,
+                                    textDecoration:
+                                      "none",
+                                  }}
+                                >
+                                  下载资产
+                                </a>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 

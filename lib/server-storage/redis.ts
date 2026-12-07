@@ -412,6 +412,46 @@ export async function reserveExecutionUsageAtomic(
   };
 }
 
+export async function addToSetAtomic(
+  key: string,
+  member: string,
+): Promise<void> {
+  await executeRedis<string | number>([
+    "sadd",
+    key,
+    member,
+  ]);
+}
+
+export async function removeFromSetAtomic(
+  key: string,
+  member: string,
+): Promise<void> {
+  await executeRedis<string | number>([
+    "srem",
+    key,
+    member,
+  ]);
+}
+
+export async function getSetMembers(
+  key: string,
+): Promise<string[]> {
+  const result =
+    await executeRedis<string[] | null>([
+      "smembers",
+      key,
+    ]);
+
+  if (!Array.isArray(result)) {
+    return [];
+  }
+
+  return result.filter(
+    (entry): entry is string => typeof entry === "string",
+  );
+}
+
 export const redisStorage: StorageAdapter = {
   mode: "redis",
 

@@ -72,7 +72,17 @@ import {
   persistMediaAsset,
   retrieveMediaAsset,
   deleteMediaAsset,
+  listProjectMediaAssets,
+  retrieveProjectMediaAsset,
 } from "@/lib/runtime/media/durable-storage";
+
+import {
+  readContentFactorySession,
+} from "@/lib/content-factory/auth";
+
+import {
+  listOwnerProjects,
+} from "@/lib/content-factory/store";
 
 interface ResolvedMediaPrincipal {
   principal: string;
@@ -231,6 +241,77 @@ async function readMediaSessionToken(
     request.cookies.get(MEDIA_SESSION_COOKIE_NAME)?.value;
 
   return token && token.trim() ? token : null;
+}
+
+function normalizeProjectId(
+  value: unknown,
+): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.trim();
+
+  if (!normalized) {
+    return null;
+  }
+
+  if (normalized.length > 200) {
+    return null;
+  }
+
+  return normalized;
+}
+
+async function resolveOwnedContentFactoryProject(
+  request: NextRequest,
+  projectId: string,
+): Promise<
+  | {
+      success: true;
+      ownerId: string;
+      projectId: string;
+    }
+  | {
+      success: false;
+      status: number;
+      code: string;
+      content: string;
+    }
+> {
+  const session = await readContentFactorySession(request);
+
+  if (!session || !session.ownerId) {
+    return {
+      success: false,
+      status: 401,
+      code: "CONTENT_FACTORY_UNAUTHORIZED",
+      content: "A valid Content Factory session is required.",
+    };
+  }
+
+  const ownerId = session.ownerId;
+
+  const projects = await listOwnerProjects(ownerId);
+
+  const owned = projects.some(
+    (project) => project.id === projectId,
+  );
+
+  if (!owned) {
+    return {
+      success: false,
+      status: 404,
+      code: "CONTENT_FACTORY_PROJECT_NOT_FOUND",
+      content: "The requested project was not found for this owner.",
+    };
+  }
+
+  return {
+    success: true,
+    ownerId,
+    projectId,
+  };
 }
 
 async function requireMediaPrincipal(
@@ -1940,6 +2021,126 @@ export async function GET(
       request,
     );
 
+  const projectIdParam =
+    request.nextUrl.searchParams.get(
+      "projectId",
+    );
+
+  const scopeParam =
+    request.nextUrl.searchParams.get(
+      "scope",
+    );
+
+  const projectAssetIdParam =
+    request.nextUrl.searchParams.get(
+      "projectAssetId",
+    );
+
+  const normalizedProjectId =
+    normalizeProjectId(projectIdParam);
+
+  if (scopeParam === "project" || normalizedProjectId || projectAssetIdParam) {
+    if (!normalizedProjectId) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "CONTENT_FACTORY_PROJECT_ID_REQUIRED",
+          content: "A projectId query parameter is required.",
+        },
+        400,
+      );
+    }
+
+    const ownership =
+      await resolveOwnedContentFactoryProject(
+        request,
+        normalizedProjectId,
+      );
+
+    if (!ownership.success) {
+      return jsonResponse(
+        {
+          success: false,
+          code: ownership.code,
+          content: ownership.content,
+        },
+        ownership.status,
+      );
+    }
+
+    if (projectAssetIdParam) {
+      const asset =
+        await retrieveProjectMediaAsset({
+          ownerId: ownership.ownerId,
+          projectId: ownership.projectId,
+          assetId: projectAssetIdParam,
+        });
+
+      if (!asset.success || !asset.body) {
+        return jsonResponse(
+          {
+            success: false,
+            code: asset.code || "MEDIA_ASSET_NOT_FOUND",
+            content:
+              asset.error ||
+              "Project media asset could not be retrieved.",
+          },
+          asset.code === "MEDIA_ASSET_NOT_FOUND"
+            ? 404
+            : asset.code === "MEDIA_ASSET_STORAGE_UNAVAILABLE"
+              ? 503
+              : 502,
+        );
+      }
+
+      return new NextResponse(
+        asset.body,
+        {
+          status: 200,
+          headers: {
+            "Cache-Control": "private, no-store",
+            "Content-Type":
+              asset.contentType || "application/octet-stream",
+            "Content-Length": String(
+              asset.size || asset.body.byteLength,
+            ),
+            "Content-Disposition": "inline",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
+    }
+
+    const listing =
+      await listProjectMediaAssets({
+        ownerId: ownership.ownerId,
+        projectId: ownership.projectId,
+      });
+
+    if (!listing.success) {
+      return jsonResponse(
+        {
+          success: false,
+          code:
+            listing.code || "MEDIA_PROJECT_LISTING_FAILED",
+          content:
+            listing.error ||
+            "Project media assets could not be listed.",
+        },
+        listing.code === "MEDIA_ASSET_STORAGE_UNAVAILABLE"
+          ? 503
+          : 502,
+      );
+    }
+
+    return jsonResponse({
+      success: true,
+      projectId: ownership.projectId,
+      assets: listing.assets,
+      count: listing.assets.length,
+    });
+  }
+
   const assetId =
     request.nextUrl.searchParams.get(
       "assetId",
@@ -2644,6 +2845,16 @@ export async function POST(
 
     const operation =
       resolveOperation(body.operation);
+
+    /*
+     * C172.2.3
+     *
+     * Project-scoped Content Factory asset listing is
+     * intentionally NOT exposed through POST. Listing uses
+     * the authenticated GET scope=project path so that
+     * ownership is verified server-side against the
+     * Content Factory session owner and their projects.
+     */
 
     const mediaSession =
       await resolveMediaPrincipal(request);

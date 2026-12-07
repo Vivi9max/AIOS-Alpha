@@ -691,6 +691,23 @@ function metadataKey(assetId: string): string {
   return `${ASSET_KEY_PREFIX}${assetId}`;
 }
 
+function projectAssetIndexKey(
+  ownerUserId: string,
+  projectId: string,
+): string {
+  return `${ASSET_KEY_PREFIX}index:${ownerUserId}:${projectId}`;
+}
+
+function normalizeProjectId(value: string): string {
+  return (
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "_")
+      .slice(0, 100) || "default"
+  );
+}
+
 function resolveMimeType(type: string, localPath: string): string {
   const extension = localPath
     .split(".")
@@ -789,9 +806,9 @@ export async function persistMediaAsset(input: {
   }
 
   const assetId = createAssetId();
-  const projectId = (input.projectId || input.sceneId || "default")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 100) || "default";
+  const projectId = normalizeProjectId(
+    input.projectId || input.sceneId || "default",
+  );
 
   const objectKey =
     `media/${ownerUserId}/${projectId}/${assetId}`;
@@ -827,6 +844,27 @@ export async function persistMediaAsset(input: {
       throw error;
     }
 
+    if (storage.mode === "redis") {
+      try {
+        await storage.listPush(
+          projectAssetIndexKey(ownerUserId, projectId),
+          assetId,
+        );
+      } catch (error) {
+        try {
+          await storage.delete(metadataKey(assetId));
+        } catch {
+          // Best-effort metadata cleanup if index add fails.
+        }
+        try {
+          await deleteDurableMediaObject(objectKey);
+        } catch {
+          // Best-effort object cleanup if index add fails.
+        }
+        throw error;
+      }
+    }
+
     return {
       success: true,
       assetId,
@@ -858,12 +896,192 @@ async function getOwnedAsset(
   if (
     !record ||
     record.ownerUserId !== owner ||
+    record.id !== assetId ||
+    typeof record.projectId !== "string" ||
+    !record.projectId ||
     !isTrustedObjectKey(record.objectKey)
   ) {
     return null;
   }
 
   return record;
+}
+
+export interface SafeMediaAssetMetadata {
+  id: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: string;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+}
+
+function toSafeMetadata(
+  record: DurableMediaAssetRecord,
+): SafeMediaAssetMetadata {
+  return {
+    id: record.id,
+    mimeType: record.mimeType,
+    sizeBytes: record.sizeBytes,
+    type: record.type,
+    ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+    projectId: record.projectId,
+    createdAt: record.createdAt,
+  };
+}
+
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets?: SafeMediaAssetMetadata[];
+  code?: string;
+  error?: string;
+}> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_UNAUTHORIZED",
+      error: "A valid asset owner identity is required.",
+    };
+  }
+
+  const projectId = normalizeProjectId(input.projectId);
+  if (!projectId) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_INVALID_PROJECT",
+      error: "A valid project identifier is required.",
+    };
+  }
+
+  if (storage.mode !== "redis") {
+    return {
+      success: true,
+      assets: [],
+    };
+  }
+
+  try {
+    const assetIds = await storage.listRange(
+      projectAssetIndexKey(owner, projectId),
+    );
+
+    const assets: SafeMediaAssetMetadata[] = [];
+
+    for (const assetId of assetIds) {
+      if (typeof assetId !== "string") continue;
+      if (!/^[a-f0-9]{32}$/.test(assetId)) continue;
+
+      const record = await storage.get<DurableMediaAssetRecord>(
+        metadataKey(assetId),
+      );
+
+      if (
+        !record ||
+        record.id !== assetId ||
+        record.ownerUserId !== owner ||
+        record.projectId !== projectId ||
+        !isTrustedObjectKey(record.objectKey)
+      ) {
+        continue;
+      }
+
+      assets.push(toSafeMetadata(record));
+    }
+
+    assets.sort((a, b) => b.createdAt - a.createdAt);
+
+    return {
+      success: true,
+      assets,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_LIST_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to list project media assets.",
+    };
+  }
+}
+
+export async function retrieveProjectMediaAsset(input: {
+  ownerUserId: string;
+  projectId: string;
+  assetId: string;
+}): Promise<{
+  success: boolean;
+  body?: ArrayBuffer;
+  contentType?: string;
+  type?: string;
+  size?: number;
+  projectId?: string;
+  code?: string;
+  error?: string;
+}> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_UNAUTHORIZED",
+      error: "A valid asset owner identity is required.",
+    };
+  }
+
+  if (!/^[a-f0-9]{32}$/.test(input.assetId)) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_NOT_FOUND",
+      error: "Media asset was not found for this project.",
+    };
+  }
+
+  const projectId = normalizeProjectId(input.projectId);
+  if (!projectId) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_INVALID_PROJECT",
+      error: "A valid project identifier is required.",
+    };
+  }
+
+  const record = await getOwnedAsset(owner, input.assetId);
+
+  if (!record || record.projectId !== projectId) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_NOT_FOUND",
+      error: "Media asset was not found for this project.",
+    };
+  }
+
+  try {
+    const object = await readDurableMediaObject(record.objectKey);
+
+    return {
+      success: true,
+      body: object.body,
+      contentType: object.contentType || record.mimeType,
+      type: record.type,
+      size: record.sizeBytes,
+      projectId: record.projectId,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_ASSET_RETRIEVE_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to retrieve media asset.",
+    };
+  }
 }
 
 export async function retrieveMediaAsset(input: {
@@ -937,6 +1155,21 @@ export async function deleteMediaAsset(input: {
   try {
     await deleteDurableMediaObject(record.objectKey);
     await storage.delete(metadataKey(input.assetId));
+
+    if (storage.mode === "redis") {
+      try {
+        await storage.listRemove(
+          projectAssetIndexKey(
+            record.ownerUserId,
+            record.projectId,
+          ),
+          input.assetId,
+        );
+      } catch {
+        // Best-effort index cleanup; metadata is already removed so the
+        // listing path will skip stale index entries on read.
+      }
+    }
 
     return { success: true };
   } catch (error) {
