@@ -40,7 +40,7 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const DEFAULT_REPOSITORY = "Vivi9max/AIOS-Alpha";
-const DEFAULT_BRANCH = "main";
+const DEFAULT_BRANCH = "feat/ad-branch-control-c173";
 
 const ACTIVE_TASK_STATUSES = new Set([
   "todo",
