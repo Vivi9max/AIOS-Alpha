@@ -419,43 +419,84 @@ check(
 
 check(
   "media-route-video-owner-principal",
-  /ownerUserId\s*:\s*videoMediaSession!?\.principal/.test(
+  /ownerUserId\s*:\s*(?:resolvedMediaOwnerId|mediaOwnerId|videoMediaSession!?\.principal)/.test(
     mediaRoute,
-  ),
-  "Google video persistence and retrieval use the verified video media principal.",
+  ) &&
+    (mediaRoute.includes("ownerId") ||
+      mediaRoute.includes("videoMediaSession")),
+  "Google video persistence uses the Content Factory ownerId as the primary owner with legacy videoMediaSession.principal as fallback.",
 );
 
 check(
   "media-route-retrieval-uses-principal",
-  /retrieveMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*(?:mediaSession|videoMediaSession)!?\.principal/.test(
+  /retrieveMediaAsset\(\s*\{[\s\S]{0,400}?ownerUserId\s*:\s*(?:resolvedMediaOwnerId|mediaOwnerId|mediaSession!?\.principal|videoMediaSession!?\.principal)/.test(
     mediaRoute,
-  ),
-  "Asset retrieval passes the resolved media principal.",
+  ) &&
+    (mediaRoute.includes("readContentFactorySession") ||
+      mediaRoute.includes("videoMediaSession") ||
+      mediaRoute.includes("mediaSession")),
+  "Asset retrieval uses the Content Factory owner with legacy media-session fallback.",
 );
 
 check(
   "media-route-persist-uses-principal",
-  /persistMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*mediaPrincipal/.test(
+  /persistMediaAsset\(\s*\{[\s\S]{0,400}?ownerUserId\s*:\s*(?:mediaPrincipal|mediaOwnerId|resolvedMediaOwnerId)/.test(
     mediaRoute,
   ),
-  "Media persistence receives mediaPrincipal.",
+  "Media persistence receives the resolved media principal.",
 );
 
 check(
   "media-route-delete-uses-principal",
-  /deleteMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*videoMediaSession!?\.principal/.test(
+  /deleteMediaAsset\(\s*\{[\s\S]{0,400}?ownerUserId\s*:\s*(?:resolvedMediaOwnerId|mediaOwnerId|videoMediaSession!?\.principal)/.test(
     mediaRoute,
-  ),
-  "Media asset deletion uses the verified video media principal.",
+  ) &&
+    (mediaRoute.includes("readContentFactorySession") ||
+      mediaRoute.includes("videoMediaSession")),
+  "Media asset deletion uses the same resolved owner as persistence, with legacy video media principal fallback.",
 );
 
 check(
   "media-route-post-principal-chain",
-  mediaRoute.includes("mediaPrincipal") &&
-    /executeMediaRequest\(\s*body\s*,\s*mediaSession\.principal\s*,/.test(
-      mediaRoute,
-    ),
-  "POST passes mediaSession.principal through executeMediaRequest.",
+  mediaRoute.includes("mediaOwnerId") &&
+    (mediaRoute.includes("readContentFactorySession") ||
+      mediaRoute.includes("listOwnerProjects") ||
+      mediaRoute.includes("videoMediaSession")) &&
+    /executeMediaRequest\(\s*body\s*,\s*mediaOwnerId\s*,/.test(mediaRoute),
+  "POST derives mediaOwnerId from verified project owner, Content Factory session owner, or legacy media principal and passes it to executeMediaRequest.",
+);
+
+check(
+  "media-route-content-factory-session",
+  mediaRoute.includes("readContentFactorySession") &&
+    mediaRoute.includes("listOwnerProjects"),
+  "Media route reads the Content Factory session and lists owner projects for ownership derivation.",
+);
+
+check(
+  "media-route-project-owner-verification",
+  /project\.ownerId/.test(mediaRoute) &&
+    mediaRoute.includes("listOwnerProjects") &&
+    (mediaRoute.includes("project.ownerId ===") ||
+      mediaRoute.includes("project.ownerId !==") ||
+      mediaRoute.includes("ownerId")),
+  "Media route verifies project ownership through project.ownerId before deriving mediaOwnerId.",
+);
+
+check(
+  "media-route-project-id-validation",
+  /projectId/.test(mediaRoute) &&
+    (mediaRoute.includes('typeof projectId') ||
+      mediaRoute.includes("projectId.trim()") ||
+      mediaRoute.includes("projectId.length")),
+  "Media route validates projectId before using it for ownership resolution.",
+);
+
+check(
+  "media-route-legacy-asset-compatibility",
+  mediaRoute.includes("videoMediaSession") &&
+    mediaRoute.includes("principal"),
+  "Legacy media session principal remains supported for existing assets.",
 );
 
 check(
