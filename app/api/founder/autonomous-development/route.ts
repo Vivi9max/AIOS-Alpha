@@ -391,6 +391,7 @@ function buildTaskListResponse(
 async function executeWithHeartbeatWatchdog(
   taskId: string,
   objective: string,
+  branch: string,
   accessToken?: string,
 ) {
   const intervalMs =
@@ -448,6 +449,7 @@ async function executeWithHeartbeatWatchdog(
     return await executeAutonomousDevelopmentAgent({
       objective,
       taskId,
+      branch,
       accessToken,
     });
   } finally {
@@ -674,6 +676,7 @@ export async function POST(request: NextRequest) {
         await executeWithHeartbeatWatchdog(
           claimedTask.id,
           objective,
+          claimedTask.branch,
           githubAuth.accessToken,
         );
 
