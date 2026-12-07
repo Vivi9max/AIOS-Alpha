@@ -698,6 +698,27 @@ function projectAssetIndexKey(
   return `${ASSET_KEY_PREFIX}index:${ownerUserId}:${projectId}`;
 }
 
+/**
+ * Resolve a namespaced storage key exactly once.
+ * Falls back to the raw key when the underlying storage adapter does not
+ * expose a namespacing helper.
+ */
+function namespacedKey(key: string): string {
+  const candidate = storage as unknown as {
+    getNamespacedKey?: (value: string) => string;
+    getNamespacedStorageKey?: (value: string) => string;
+  };
+
+  if (typeof candidate.getNamespacedStorageKey === "function") {
+    return candidate.getNamespacedStorageKey(key);
+  }
+  if (typeof candidate.getNamespacedKey === "function") {
+    return candidate.getNamespacedKey(key);
+  }
+
+  return key;
+}
+
 function normalizeProjectId(value: string): string {
   const normalized = value
     .trim()
