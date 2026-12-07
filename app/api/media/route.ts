@@ -74,10 +74,72 @@ import {
   deleteMediaAsset,
 } from "@/lib/runtime/media/durable-storage";
 
+import {
+  readContentFactorySession,
+} from "@/lib/runtime/content-factory/session";
+
+import {
+  listOwnerProjects,
+} from "@/lib/runtime/content-factory/projects";
+
 interface ResolvedMediaPrincipal {
   principal: string;
   cookieValue?: string;
   expiresAt: number;
+}
+
+interface ResolvedContentFactoryOwner {
+  ownerId: string;
+}
+
+async function resolveContentFactoryOwner(
+  request: NextRequest,
+): Promise<ResolvedContentFactoryOwner | null> {
+  try {
+    const session =
+      await readContentFactorySession(
+        request,
+      );
+
+    if (
+      !session ||
+      typeof session.ownerId !== "string" ||
+      !session.ownerId.trim()
+    ) {
+      return null;
+    }
+
+    return {
+      ownerId: session.ownerId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyContentFactoryProjectOwnership(
+  ownerId: string,
+  projectId: string,
+): Promise<boolean> {
+  try {
+    const projects =
+      await listOwnerProjects(ownerId);
+
+    if (!Array.isArray(projects)) {
+      return false;
+    }
+
+    return projects.some(
+      (project) =>
+        Boolean(
+          project &&
+            typeof project === "object" &&
+            (project as { id?: unknown }).id === projectId,
+        ),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export const dynamic =
@@ -1946,10 +2008,26 @@ export async function GET(
     );
 
   if (assetId) {
+    const contentFactoryOwner =
+      await resolveContentFactoryOwner(request);
+
     const mediaSession =
       await requireMediaPrincipal(request);
 
-    if (!mediaSession) {
+    const candidateOwners: string[] = [];
+
+    if (contentFactoryOwner) {
+      candidateOwners.push(contentFactoryOwner.ownerId);
+    }
+
+    if (
+      mediaSession &&
+      !candidateOwners.includes(mediaSession.principal)
+    ) {
+      candidateOwners.push(mediaSession.principal);
+    }
+
+    if (candidateOwners.length === 0) {
       return jsonResponse(
         {
           success: false,
@@ -1960,20 +2038,66 @@ export async function GET(
       );
     }
 
-    const asset =
-      await retrieveMediaAsset({
-        ownerUserId: mediaSession.principal,
-        assetId,
-      });
+    const requestedProjectId =
+      request.nextUrl.searchParams.get("projectId");
 
-    if (!asset.success || !asset.body) {
+    if (requestedProjectId && contentFactoryOwner) {
+      const owns =
+        await verifyContentFactoryProjectOwnership(
+          contentFactoryOwner.ownerId,
+          requestedProjectId,
+        );
+
+      if (!owns) {
+        return jsonResponse(
+          {
+            success: false,
+            code: "MEDIA_PROJECT_FORBIDDEN",
+            content:
+              "The requested Content Factory project does not belong to the current session owner.",
+          },
+          403,
+        );
+      }
+    }
+
+    let asset:
+      | Awaited<ReturnType<typeof retrieveMediaAsset>>
+      | null = null;
+
+    let lastError:
+      | Awaited<ReturnType<typeof retrieveMediaAsset>>
+      | null = null;
+
+    for (const owner of candidateOwners) {
+      const attempt =
+        await retrieveMediaAsset({
+          ownerUserId: owner,
+          assetId,
+        });
+
+      if (attempt.success && attempt.body) {
+        asset = attempt;
+        break;
+      }
+
+      lastError = attempt;
+
+      if (attempt.code !== "MEDIA_ASSET_NOT_FOUND") {
+        break;
+      }
+    }
+
+    if (!asset || !asset.body) {
+      const failure = lastError;
+
       return jsonResponse(
         {
           success: false,
-          code: asset.code || "MEDIA_ASSET_NOT_FOUND",
-          content: asset.error || "Media asset could not be retrieved.",
+          code: failure?.code || "MEDIA_ASSET_NOT_FOUND",
+          content: failure?.error || "Media asset could not be retrieved.",
         },
-        asset.code === "MEDIA_ASSET_NOT_FOUND" ? 404 : 502,
+        failure?.code === "MEDIA_ASSET_NOT_FOUND" ? 404 : 502,
       );
     }
 
@@ -2007,12 +2131,22 @@ export async function GET(
       "provider",
     ) || "google";
 
+  const videoContentFactoryOwner =
+    videoId
+      ? await resolveContentFactoryOwner(request)
+      : null;
+
   const videoMediaSession =
     videoId
       ? await requireMediaPrincipal(request)
       : null;
 
-  if (videoId && !videoMediaSession) {
+  const videoEffectivePrincipal =
+    videoContentFactoryOwner
+      ? videoContentFactoryOwner.ownerId
+      : videoMediaSession?.principal;
+
+  if (videoId && !videoEffectivePrincipal) {
     return jsonResponse(
       {
         success: false,
@@ -2090,7 +2224,7 @@ export async function GET(
 
           const persisted =
             await persistMediaAsset({
-              ownerUserId: videoMediaSession!.principal,
+              ownerUserId: videoEffectivePrincipal!,
               localPath: temporaryPath,
               type: "video",
               projectId: `google-${videoId}`,
@@ -2114,14 +2248,14 @@ export async function GET(
 
           const stored =
             await retrieveMediaAsset({
-              ownerUserId: videoMediaSession!.principal,
+              ownerUserId: videoEffectivePrincipal!,
               assetId: persisted.assetId,
             });
 
           if (!stored.success || !stored.body) {
             try {
               await deleteMediaAsset({
-                ownerUserId: videoMediaSession!.principal,
+                ownerUserId: videoEffectivePrincipal!,
                 assetId: persisted.assetId,
               });
             } catch {
@@ -2645,8 +2779,89 @@ export async function POST(
     const operation =
       resolveOperation(body.operation);
 
+    const contentFactoryOwner =
+      await resolveContentFactoryOwner(request);
+
+    const requestedContentFactoryProjectId =
+      asString(
+        (body as { projectId?: unknown }).projectId,
+      );
+
+    if (
+      requestedContentFactoryProjectId &&
+      contentFactoryOwner
+    ) {
+      const owns =
+        await verifyContentFactoryProjectOwnership(
+          contentFactoryOwner.ownerId,
+          requestedContentFactoryProjectId,
+        );
+
+      if (!owns) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "MEDIA_PROJECT_FORBIDDEN",
+              content:
+                locale === "zh-CN"
+                  ? "请求的 Content Factory 项目不属于当前会话所有者。"
+                  : locale === "ja"
+                    ? "指定された Content Factory プロジェクトは現在のセッション所有者に属していません。"
+                    : "The requested Content Factory project does not belong to the current session owner.",
+              operation,
+              userId: identity.userId,
+              runtime: APP_CONFIG.runtimeId,
+              runtimeStage: APP_CONFIG.stage,
+              runtimeVersion: APP_CONFIG.version,
+              runtimeRelease: APP_CONFIG.release,
+              latencyMs: Date.now() - startedAt,
+              timestamp: Date.now(),
+            },
+            403,
+          ),
+          identity.userId,
+        );
+      }
+    }
+
+    if (
+      requestedContentFactoryProjectId &&
+      !contentFactoryOwner
+    ) {
+      return applyIdentityCookie(
+        jsonResponse(
+          {
+            success: false,
+            code: "MEDIA_PROJECT_FORBIDDEN",
+            content:
+              locale === "zh-CN"
+                ? "请求的 Content Factory 项目需要有效的 Content Factory 会话。"
+                : locale === "ja"
+                  ? "指定された Content Factory プロジェクトには有効な Content Factory セッションが必要です。"
+                  : "The requested Content Factory project requires a valid Content Factory session.",
+            operation,
+            userId: identity.userId,
+            runtime: APP_CONFIG.runtimeId,
+            runtimeStage: APP_CONFIG.stage,
+            runtimeVersion: APP_CONFIG.version,
+            runtimeRelease: APP_CONFIG.release,
+            latencyMs: Date.now() - startedAt,
+            timestamp: Date.now(),
+          },
+          403,
+        ),
+        identity.userId,
+      );
+    }
+
     const mediaSession =
       await resolveMediaPrincipal(request);
+
+    const effectiveMediaPrincipal =
+      contentFactoryOwner
+        ? contentFactoryOwner.ownerId
+        : mediaSession.principal;
 
     if (
       isPaidMediaOperation(operation) &&
@@ -2708,8 +2923,15 @@ export async function POST(
         identity.userId,
         () =>
           executeMediaRequest(
-            body,
-            mediaSession.principal,
+            requestedContentFactoryProjectId &&
+              contentFactoryOwner
+              ? {
+                  ...body,
+                  projectId:
+                    requestedContentFactoryProjectId,
+                }
+              : body,
+            effectiveMediaPrincipal,
             identity.userId,
             locale,
           ),
