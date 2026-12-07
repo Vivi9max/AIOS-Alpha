@@ -78,6 +78,10 @@ import {
   resolveContentFactorySession,
 } from "@/lib/content-factory/auth";
 
+import {
+  getContentFactoryProject,
+} from "@/lib/content-factory/store";
+
 interface ResolvedMediaPrincipal {
   principal: string;
   cookieValue?: string;
@@ -167,6 +171,8 @@ interface MediaRequestBody {
   model?: unknown;
 
   paidConsent?: unknown;
+
+  projectId?: unknown;
 }
 
 function jsonResponse(
@@ -258,6 +264,60 @@ async function requireMediaPrincipal(
     principal: session.principal,
     expiresAt: session.expiresAt,
   };
+}
+
+async function requireContentFactoryOwner(
+  request: NextRequest,
+): Promise<string | null> {
+  try {
+    const session =
+      await resolveContentFactorySession(request);
+
+    if (!session) {
+      return null;
+    }
+
+    const ownerUserId: unknown =
+      (session as { ownerUserId?: unknown }).ownerUserId;
+
+    if (
+      typeof ownerUserId !== "string" ||
+      !ownerUserId.trim()
+    ) {
+      return null;
+    }
+
+    return ownerUserId;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyContentFactoryProjectOwnership(
+  ownerUserId: string,
+  projectId: string,
+): Promise<boolean> {
+  try {
+    const project =
+      await getContentFactoryProject({
+        ownerUserId,
+        projectId,
+      });
+
+    if (!project) {
+      return false;
+    }
+
+    const projectOwner: unknown =
+      (project as { ownerUserId?: unknown }).ownerUserId;
+
+    return (
+      typeof projectOwner === "string" &&
+      projectOwner === ownerUserId
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function resolveMediaPrincipal(
@@ -2742,6 +2802,69 @@ export async function POST(
 
     const contentFactoryOwner =
       await resolveContentFactoryOwner(request);
+
+    const requestedProjectId =
+      asString(body.projectId);
+
+    if (requestedProjectId) {
+      if (!contentFactoryOwner) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "MEDIA_PROJECT_OWNER_REQUIRED",
+              content:
+                locale === "zh-CN"
+                  ? "将媒体关联到项目需要有效的 Content Factory 会话。"
+                  : locale === "ja"
+                    ? "メディアをプロジェクトに関連付けるには、有効な Content Factory セッションが必要です。"
+                    : "A valid Content Factory session is required to associate media with a project.",
+              userId: identity.userId,
+              runtime: APP_CONFIG.runtimeId,
+              runtimeStage: APP_CONFIG.stage,
+              runtimeVersion: APP_CONFIG.version,
+              runtimeRelease: APP_CONFIG.release,
+              latencyMs: Date.now() - startedAt,
+              timestamp: Date.now(),
+            },
+            401,
+          ),
+          identity.userId,
+        );
+      }
+
+      const ownsProject =
+        await verifyContentFactoryProjectOwnership(
+          contentFactoryOwner.ownerUserId,
+          requestedProjectId,
+        );
+
+      if (!ownsProject) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "MEDIA_PROJECT_FORBIDDEN",
+              content:
+                locale === "zh-CN"
+                  ? "该项目不存在或不属于当前已认证的 Content Factory 所有者。"
+                  : locale === "ja"
+                    ? "このプロジェクトは存在しないか、認証済みの Content Factory 所有者に属していません。"
+                    : "The project does not exist or does not belong to the authenticated Content Factory owner.",
+              userId: identity.userId,
+              runtime: APP_CONFIG.runtimeId,
+              runtimeStage: APP_CONFIG.stage,
+              runtimeVersion: APP_CONFIG.version,
+              runtimeRelease: APP_CONFIG.release,
+              latencyMs: Date.now() - startedAt,
+              timestamp: Date.now(),
+            },
+            403,
+          ),
+          identity.userId,
+        );
+      }
+    }
 
     const mediaOwnerUserId =
       contentFactoryOwner?.ownerUserId ||
