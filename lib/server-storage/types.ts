@@ -20,3 +20,32 @@ export interface StorageAdapter {
     error?: string;
   }>;
 }
+
+export interface MediaAssetRecord {
+  id: string;
+  ownerUserId: string;
+  projectId?: string;
+  kind: "image" | "video" | "audio" | "other";
+  mimeType: string;
+  fileName: string;
+  byteSize: number;
+  storageKey: string;
+  createdAt: string;
+  updatedAt: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface MediaAssetIndexEntry {
+  assetId: string;
+  ownerUserId: string;
+  projectId?: string;
+  storageKey: string;
+  createdAt: string;
+}
+
+export interface ProjectMediaIndexEntry {
+  assetId: string;
+  projectId: string;
+  ownerUserId: string;
+  createdAt: string;
+}

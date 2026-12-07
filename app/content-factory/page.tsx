@@ -98,6 +98,77 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectMediaAsset = {
+  assetId: string;
+  url: string;
+  mimeType?: string;
+  type?: string;
+  kind?: string;
+  createdAt?: number;
+  [key: string]: unknown;
+};
+
+type ProjectAssetsState = {
+  status: "idle" | "loading" | "success" | "error";
+  assets?: ProjectMediaAsset[];
+  error?: string;
+};
+
+function isVideoAsset(asset: ProjectMediaAsset): boolean {
+  const kind = String(
+    asset.type || asset.kind || asset.mimeType || "",
+  ).toLowerCase();
+
+  return (
+    kind.includes("video") ||
+    kind.includes("mp4") ||
+    kind.includes("webm")
+  );
+}
+
+function isImageAsset(asset: ProjectMediaAsset): boolean {
+  const kind = String(
+    asset.type || asset.kind || asset.mimeType || "",
+  ).toLowerCase();
+
+  return (
+    kind.includes("image") ||
+    kind.includes("png") ||
+    kind.includes("jpeg") ||
+    kind.includes("jpg") ||
+    kind.includes("webp") ||
+    kind.includes("gif")
+  );
+}
+
+function resolveMediaAssetUrl(asset: ProjectMediaAsset): string {
+  if (typeof asset.url === "string" && asset.url) {
+    try {
+      const parsed = new URL(
+        asset.url,
+        typeof window === "undefined"
+          ? "http://localhost"
+          : window.location.origin,
+      );
+
+      if (
+        parsed.pathname === "/api/media" &&
+        parsed.searchParams.get("assetId")
+      ) {
+        return `${parsed.pathname}${parsed.search}`;
+      }
+    } catch {
+      // fall through to assetId based URL
+    }
+  }
+
+  if (typeof asset.assetId === "string" && asset.assetId) {
+    return `/api/media?assetId=${encodeURIComponent(asset.assetId)}`;
+  }
+
+  return "";
+}
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +327,9 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [projectAssets, setProjectAssets] =
+    useState<Record<string, ProjectAssetsState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -562,6 +636,70 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "成片生成失败",
+        },
+      }));
+    }
+  }
+
+  async function loadProjectAssets(
+    project: Project,
+  ) {
+    setProjectAssets((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/media?projectId=${encodeURIComponent(project.id)}`,
+        {
+          cache: "no-store",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error || "媒体资产读取失败",
+        );
+      }
+
+      const rawAssets: unknown =
+        data.assets ??
+        (data.data as Record<string, unknown> | undefined)
+          ?.assets ??
+        [];
+
+      const assets: ProjectMediaAsset[] = Array.isArray(
+        rawAssets,
+      )
+        ? (rawAssets as ProjectMediaAsset[]).filter(
+            (item) =>
+              item &&
+              typeof item === "object" &&
+              typeof item.assetId === "string",
+          )
+        : [];
+
+      setProjectAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          assets,
+        },
+      }));
+    } catch (err) {
+      setProjectAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "媒体资产读取失败",
         },
       }));
     }
@@ -1251,6 +1389,25 @@ export default function ContentFactoryPage() {
                       </button>
 
                       <button
+                        disabled={
+                          projectAssets[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void loadProjectAssets(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {projectAssets[project.id]?.status ===
+                        "loading"
+                          ? "读取资产中…"
+                          : "查看媒体资产"}
+                      </button>
+
+                      <button
                         onClick={() =>
                           void removeProject(project.id)
                         }
@@ -1297,6 +1454,148 @@ export default function ContentFactoryPage() {
                       {plans[project.id]?.error ||
                         "制作规划生成失败"}
                     </p>
+                  )}
+
+                  {projectAssets[project.id]?.status ===
+                    "error" && (
+                    <p
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      {projectAssets[project.id]?.error ||
+                        "媒体资产读取失败"}
+                    </p>
+                  )}
+
+                  {projectAssets[project.id]?.status ===
+                    "success" && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop: "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 8px",
+                          fontSize: 13,
+                          fontWeight: 650,
+                          color: "#344054",
+                        }}
+                      >
+                        媒体资产
+                      </p>
+
+                      {(projectAssets[project.id]?.assets || [])
+                        .length === 0 ? (
+                        <p
+                          style={{
+                            margin: 0,
+                            color: "#667085",
+                            fontSize: 13,
+                          }}
+                        >
+                          该项目暂无媒体资产。
+                        </p>
+                      ) : (
+                        <div
+                          style={{
+                            display: "grid",
+                            gap: 12,
+                          }}
+                        >
+                          {(
+                            projectAssets[project.id]?.assets || []
+                          ).map((asset) => {
+                            const assetUrl =
+                              resolveMediaAssetUrl(asset);
+
+                            if (!assetUrl) {
+                              return null;
+                            }
+
+                            const video =
+                              isVideoAsset(asset);
+                            const image =
+                              isImageAsset(asset);
+
+                            return (
+                              <div
+                                key={asset.assetId}
+                                style={{
+                                  border: "1px solid #e4e7ec",
+                                  borderRadius: 12,
+                                  padding: 12,
+                                  background: "#fafbfc",
+                                }}
+                              >
+                                {video ? (
+                                  <video
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    src={assetUrl}
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      background: "#000",
+                                    }}
+                                  />
+                                ) : image ? (
+                                  <img
+                                    src={assetUrl}
+                                    alt="项目媒体资产"
+                                    loading="lazy"
+                                    style={{
+                                      width: "100%",
+                                      borderRadius: 10,
+                                      display: "block",
+                                    }}
+                                  />
+                                ) : (
+                                  <p
+                                    style={{
+                                      margin: 0,
+                                      color: "#475467",
+                                      fontSize: 13,
+                                    }}
+                                  >
+                                    该资产类型暂不支持预览。
+                                  </p>
+                                )}
+
+                                <a
+                                  href={assetUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display: "inline-block",
+                                    marginTop: 10,
+                                    padding: "7px 11px",
+                                    borderRadius: 10,
+                                    background: "#f2f4f7",
+                                    color: "#344054",
+                                    fontSize: 13,
+                                    fontWeight: 650,
+                                    textDecoration: "none",
+                                  }}
+                                >
+                                  打开 / 下载
+                                </a>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {renders[project.id]?.status ===

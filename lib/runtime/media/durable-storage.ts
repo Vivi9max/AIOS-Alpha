@@ -691,6 +691,17 @@ function metadataKey(assetId: string): string {
   return `${ASSET_KEY_PREFIX}${assetId}`;
 }
 
+function projectIndexKey(ownerUserId: string, projectId: string): string {
+  return `${ASSET_KEY_PREFIX}project:${ownerUserId}:${projectId}`;
+}
+
+function normalizeProjectId(projectId: string): string {
+  return projectId
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 100);
+}
+
 function resolveMimeType(type: string, localPath: string): string {
   const extension = localPath
     .split(".")
@@ -789,9 +800,9 @@ export async function persistMediaAsset(input: {
   }
 
   const assetId = createAssetId();
-  const projectId = (input.projectId || input.sceneId || "default")
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, 100) || "default";
+  const projectId =
+    normalizeProjectId(input.projectId || input.sceneId || "default") ||
+    "default";
 
   const objectKey =
     `media/${ownerUserId}/${projectId}/${assetId}`;
@@ -817,8 +828,25 @@ export async function persistMediaAsset(input: {
     };
 
     try {
+      const indexKey = projectIndexKey(ownerUserId, projectId);
+      const existingIndex =
+        (await storage.get<string[]>(indexKey)) ?? [];
+      const nextIndex = Array.isArray(existingIndex)
+        ? existingIndex.filter(
+            (id): id is string =>
+              typeof id === "string" && id !== assetId,
+          )
+        : [];
+      nextIndex.push(assetId);
+
       await storage.set(metadataKey(assetId), record);
+      await storage.set(indexKey, nextIndex);
     } catch (error) {
+      try {
+        await storage.delete(metadataKey(assetId));
+      } catch {
+        // Best-effort rollback if index commit fails.
+      }
       try {
         await deleteDurableMediaObject(objectKey);
       } catch {
@@ -913,6 +941,105 @@ export async function retrieveMediaAsset(input: {
   }
 }
 
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets?: Array<{
+    id: string;
+    mimeType: string;
+    sizeBytes: number;
+    type: string;
+    sceneId?: string;
+    projectId: string;
+    createdAt: number;
+  }>;
+  code?: string;
+  error?: string;
+}> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_INVALID_OWNER",
+      error: "A valid asset owner identity is required.",
+    };
+  }
+
+  const projectId = normalizeProjectId(input.projectId);
+  if (!projectId) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_INVALID_ID",
+      error: "A valid project identifier is required.",
+    };
+  }
+
+  try {
+    const indexKey = projectIndexKey(owner, projectId);
+    const indexed = await storage.get<string[]>(indexKey);
+    if (!Array.isArray(indexed) || indexed.length === 0) {
+      return { success: true, assets: [] };
+    }
+
+    const uniqueIds = Array.from(
+      new Set(
+        indexed.filter(
+          (id): id is string =>
+            typeof id === "string" && /^[a-f0-9]{32}$/.test(id),
+        ),
+      ),
+    );
+
+    const assets: Array<{
+      id: string;
+      mimeType: string;
+      sizeBytes: number;
+      type: string;
+      sceneId?: string;
+      projectId: string;
+      createdAt: number;
+    }> = [];
+
+    for (const assetId of uniqueIds) {
+      const record = await storage.get<DurableMediaAssetRecord>(
+        metadataKey(assetId),
+      );
+      if (
+        !record ||
+        record.ownerUserId !== owner ||
+        record.projectId !== projectId ||
+        !isTrustedObjectKey(record.objectKey)
+      ) {
+        continue;
+      }
+      assets.push({
+        id: record.id,
+        mimeType: record.mimeType,
+        sizeBytes: record.sizeBytes,
+        type: record.type,
+        ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+        projectId: record.projectId,
+        createdAt: record.createdAt,
+      });
+    }
+
+    assets.sort((a, b) => b.createdAt - a.createdAt);
+
+    return { success: true, assets };
+  } catch (error) {
+    return {
+      success: false,
+      code: "MEDIA_PROJECT_LIST_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to list project media assets.",
+    };
+  }
+}
+
 export async function deleteMediaAsset(input: {
   ownerUserId: string;
   assetId: string;
@@ -937,6 +1064,25 @@ export async function deleteMediaAsset(input: {
   try {
     await deleteDurableMediaObject(record.objectKey);
     await storage.delete(metadataKey(input.assetId));
+
+    try {
+      const indexKey = projectIndexKey(
+        record.ownerUserId,
+        record.projectId,
+      );
+      const existingIndex =
+        (await storage.get<string[]>(indexKey)) ?? [];
+      if (Array.isArray(existingIndex)) {
+        const nextIndex = existingIndex.filter(
+          (id) => typeof id === "string" && id !== record.id,
+        );
+        if (nextIndex.length !== existingIndex.length) {
+          await storage.set(indexKey, nextIndex);
+        }
+      }
+    } catch {
+      // Index cleanup is best-effort after successful asset deletion.
+    }
 
     return { success: true };
   } catch (error) {

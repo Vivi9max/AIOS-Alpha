@@ -72,7 +72,16 @@ import {
   persistMediaAsset,
   retrieveMediaAsset,
   deleteMediaAsset,
+  listProjectMediaAssets,
 } from "@/lib/runtime/media/durable-storage";
+
+import {
+  readContentFactorySession,
+} from "@/lib/content-factory/auth";
+
+import {
+  listOwnerProjects,
+} from "@/lib/content-factory/store";
 
 interface ResolvedMediaPrincipal {
   principal: string;
@@ -1939,6 +1948,87 @@ export async function GET(
     resolveAlphaIdentity(
       request,
     );
+
+  const projectId =
+    request.nextUrl.searchParams.get(
+      "projectId",
+    );
+
+  if (projectId) {
+    const contentFactorySession =
+      await readContentFactorySession(request);
+
+    if (!contentFactorySession) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "CONTENT_FACTORY_SESSION_UNAUTHORIZED",
+          content:
+            "A valid Content Factory session is required to list project media assets.",
+        },
+        401,
+      );
+    }
+
+    const ownerId =
+      contentFactorySession.ownerId;
+
+    const projects =
+      await listOwnerProjects(ownerId);
+
+    const project =
+      projects.find(
+        (candidate) =>
+          candidate.id === projectId &&
+          candidate.ownerId === ownerId,
+      );
+
+    if (!project) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "CONTENT_FACTORY_PROJECT_NOT_FOUND",
+          content:
+            "The requested Content Factory project was not found for the current owner.",
+        },
+        404,
+      );
+    }
+
+    const listing =
+      await listProjectMediaAssets({
+        ownerUserId: ownerId,
+        projectId: project.id,
+      });
+
+    if (!listing.success) {
+      return jsonResponse(
+        {
+          success: false,
+          code:
+            listing.code ||
+            "MEDIA_PROJECT_ASSETS_LIST_FAILED",
+          content:
+            listing.error ||
+            "Project media assets could not be listed.",
+        },
+        502,
+      );
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        projectId: project.id,
+        ownerId,
+        assets: listing.assets.map((asset) => ({
+          ...asset,
+          url: `/api/media?assetId=${encodeURIComponent(asset.assetId)}`,
+        })),
+      },
+      200,
+    );
+  }
 
   const assetId =
     request.nextUrl.searchParams.get(

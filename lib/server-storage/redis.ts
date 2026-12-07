@@ -353,6 +353,112 @@ export interface AtomicExecutionUsageResult {
   reserved: boolean;
 }
 
+export interface AtomicMediaProjectIndexUpdateResult {
+  ok: boolean;
+  created: boolean;
+  assetId: string;
+  projectId: string;
+  ownerUserId: string;
+}
+
+const ADD_MEDIA_PROJECT_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "local record = nil",
+  "if raw then local ok, parsed = pcall(cjson.decode, raw); if ok and type(parsed) == 'table' then record = parsed end end",
+  "if not record then record = {ownerUserId=ARGV[1], projectId=ARGV[2], assetIds={}, updatedAt=tonumber(ARGV[4])} end",
+  "if record.ownerUserId ~= ARGV[1] or record.projectId ~= ARGV[2] then return cjson.encode({ok=false, created=false, assetId=ARGV[3], projectId=ARGV[2], ownerUserId=ARGV[1]}) end",
+  "if type(record.assetIds) ~= 'table' then record.assetIds = {} end",
+  "local exists = false",
+  "for _, id in ipairs(record.assetIds) do if id == ARGV[3] then exists = true; break end end",
+  "if not exists then table.insert(record.assetIds, ARGV[3]) end",
+  "record.updatedAt = tonumber(ARGV[4])",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "if exists then return cjson.encode({ok=true, created=false, assetId=ARGV[3], projectId=ARGV[2], ownerUserId=ARGV[1]}) end",
+  "return cjson.encode({ok=true, created=true, assetId=ARGV[3], projectId=ARGV[2], ownerUserId=ARGV[1]})",
+].join("\n");
+
+const REMOVE_MEDIA_PROJECT_INDEX_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "if not raw then return '0' end",
+  "local ok, record = pcall(cjson.decode, raw)",
+  "if not ok or type(record) ~= 'table' or type(record.assetIds) ~= 'table' then return '0' end",
+  "local kept = {}",
+  "local removed = false",
+  "for _, id in ipairs(record.assetIds) do if id == ARGV[1] then removed = true else table.insert(kept, id) end end",
+  "if not removed then return '0' end",
+  "record.assetIds = kept",
+  "record.updatedAt = tonumber(ARGV[2])",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "return '1'",
+].join("\n");
+
+export async function addMediaProjectIndexAssetAtomic(
+  key: string,
+  ownerUserId: string,
+  projectId: string,
+  assetId: string,
+  now: number,
+): Promise<AtomicMediaProjectIndexUpdateResult> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      ADD_MEDIA_PROJECT_INDEX_SCRIPT,
+      "1",
+      key,
+      ownerUserId,
+      projectId,
+      assetId,
+      String(now),
+    ]);
+
+  if (typeof result !== "string") {
+    throw new Error(
+      "Redis returned an invalid media project index result.",
+    );
+  }
+
+  const parsed =
+    JSON.parse(result) as Partial<AtomicMediaProjectIndexUpdateResult>;
+
+  if (
+    typeof parsed.ok !== "boolean" ||
+    typeof parsed.created !== "boolean" ||
+    typeof parsed.assetId !== "string" ||
+    typeof parsed.projectId !== "string" ||
+    typeof parsed.ownerUserId !== "string"
+  ) {
+    throw new Error(
+      "Redis returned an invalid media project index record.",
+    );
+  }
+
+  return {
+    ok: parsed.ok,
+    created: parsed.created,
+    assetId: parsed.assetId,
+    projectId: parsed.projectId,
+    ownerUserId: parsed.ownerUserId,
+  };
+}
+
+export async function removeMediaProjectIndexAssetAtomic(
+  key: string,
+  assetId: string,
+  now: number,
+): Promise<boolean> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      REMOVE_MEDIA_PROJECT_INDEX_SCRIPT,
+      "1",
+      key,
+      assetId,
+      String(now),
+    ]);
+
+  return result === "1";
+}
+
 const RESERVE_EXECUTION_USAGE_SCRIPT = [
   "local raw = redis.call('GET', KEYS[1])",
   "local record = nil",

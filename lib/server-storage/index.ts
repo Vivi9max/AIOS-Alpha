@@ -144,6 +144,35 @@ export const storage:
     );
   },
 
+  async setMany<T>(
+    entries: Array<{
+      key: string;
+      value: T;
+    }>
+  ): Promise<void> {
+    if (
+      typeof baseStorage.setMany ===
+      "function"
+    ) {
+      await baseStorage.setMany(
+        entries.map((entry) => ({
+          key: namespaceKey(
+            entry.key
+          ),
+          value: entry.value,
+        }))
+      );
+      return;
+    }
+
+    for (const entry of entries) {
+      await baseStorage.set(
+        namespaceKey(entry.key),
+        entry.value
+      );
+    }
+  },
+
   async health() {
     return baseStorage.health();
   },
@@ -162,6 +191,15 @@ export function getNamespacedStorageKey(
   key: string
 ): string {
   return namespaceKey(key);
+}
+
+export async function setStorageEntries<T>(
+  entries: Array<{
+    key: string;
+    value: T;
+  }>
+): Promise<void> {
+  await storage.setMany(entries);
 }
 
 export async function getStorageHealth() {
