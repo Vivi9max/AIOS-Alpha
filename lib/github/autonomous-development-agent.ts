@@ -14,7 +14,7 @@ import {
   claimAutonomousDevelopmentTask,
   completePersistentAutonomousDevelopmentTask,
   createAutonomousDevelopmentTask,
-  getAutonomousDevelopmentTask,
+  getPersistentAutonomousDevelopmentTask,
   updateAutonomousDevelopmentTask,
 } from "@/lib/github/autonomous-development-control-plane";
 import { executeAtomicStaging } from "@/lib/github/autonomous-development-atomic-executor";
@@ -1926,7 +1926,7 @@ export async function executeAutonomousDevelopmentAgent(
 
     let task =
       taskId
-        ? getAutonomousDevelopmentTask(
+        ? await getPersistentAutonomousDevelopmentTask(
             taskId,
           )
         : null;
@@ -1951,6 +1951,15 @@ export async function executeAutonomousDevelopmentAgent(
 
       taskId =
         task.id;
+    }
+
+    if (
+      task &&
+      task.branch !== BRANCH
+    ) {
+      throw new Error(
+        `AUTONOMOUS_BRANCH_MISMATCH: Task branch "${task.branch}" does not match bootstrap branch "${BRANCH}".`,
+      );
     }
 
     if (
