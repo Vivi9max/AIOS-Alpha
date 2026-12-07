@@ -816,13 +816,27 @@ export async function persistMediaAsset(input: {
       createdAt: Date.now(),
     };
 
+    const indexKey = projectIndexKey(ownerUserId, projectId);
+
     try {
       await storage.set(metadataKey(assetId), record);
+
+      const existing = await storage.get<string[]>(indexKey);
+      const nextIndex = Array.isArray(existing)
+        ? Array.from(new Set([...existing, assetId]))
+        : [assetId];
+
+      await storage.set(indexKey, nextIndex);
     } catch (error) {
+      try {
+        await storage.delete(metadataKey(assetId));
+      } catch {
+        // Best-effort cleanup if metadata rollback fails.
+      }
       try {
         await deleteDurableMediaObject(objectKey);
       } catch {
-        // Best-effort cleanup if metadata commit fails.
+        // Best-effort cleanup if object removal fails.
       }
       throw error;
     }
@@ -913,6 +927,147 @@ export async function retrieveMediaAsset(input: {
   }
 }
 
+const PROJECT_INDEX_KEY_PREFIX = "aios:media:project-index:";
+
+function projectIndexKey(
+  ownerUserId: string,
+  projectId: string,
+): string {
+  return `${PROJECT_INDEX_KEY_PREFIX}${ownerUserId}:${projectId}`;
+}
+
+function normalizeProjectId(projectId: string): string {
+  if (typeof projectId !== "string") {
+    throw new Error("A valid project identity is required.");
+  }
+
+  const normalized = projectId
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 100);
+
+  if (!normalized) {
+    throw new Error("A valid project identity is required.");
+  }
+
+  return normalized;
+}
+
+export interface SafeProjectMediaAssetSummary {
+  assetId: string;
+  type: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+  sceneId?: string;
+}
+
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets: SafeProjectMediaAssetSummary[];
+  code?: string;
+  error?: string;
+}> {
+  let ownerUserId: string;
+  let projectId: string;
+
+  try {
+    ownerUserId = normalizeOwnerId(input.ownerUserId);
+    projectId = normalizeProjectId(input.projectId);
+  } catch (error) {
+    return {
+      success: false,
+      assets: [],
+      code: "MEDIA_PROJECT_INDEX_INVALID_INPUT",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Invalid project media listing input.",
+    };
+  }
+
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    return {
+      success: false,
+      assets: [],
+      code: "MEDIA_STORAGE_NOT_CONFIGURED",
+      error:
+        status.reason || "Durable media storage is not configured.",
+    };
+  }
+
+  let assetIds: string[];
+
+  try {
+    const stored = await storage.get<string[]>(
+      projectIndexKey(ownerUserId, projectId),
+    );
+
+    assetIds = Array.isArray(stored)
+      ? stored.filter(
+          (value): value is string =>
+            typeof value === "string" &&
+            /^[a-f0-9]{32}$/.test(value),
+        )
+      : [];
+  } catch (error) {
+    return {
+      success: false,
+      assets: [],
+      code: "MEDIA_PROJECT_INDEX_READ_FAILED",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to read project media index.",
+    };
+  }
+
+  const assets: SafeProjectMediaAssetSummary[] = [];
+
+  for (const assetId of assetIds) {
+    let record: DurableMediaAssetRecord | null;
+
+    try {
+      record = await storage.get<DurableMediaAssetRecord>(
+        metadataKey(assetId),
+      );
+    } catch {
+      continue;
+    }
+
+    if (
+      !record ||
+      record.id !== assetId ||
+      record.ownerUserId !== ownerUserId ||
+      record.projectId !== projectId ||
+      !isTrustedObjectKey(record.objectKey)
+    ) {
+      continue;
+    }
+
+    assets.push({
+      assetId: record.id,
+      type: record.type,
+      mimeType: record.mimeType,
+      sizeBytes: record.sizeBytes,
+      createdAt: record.createdAt,
+      ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+    });
+  }
+
+  assets.sort((a, b) => b.createdAt - a.createdAt);
+
+  return {
+    success: true,
+    assets,
+  };
+}
+
 export async function deleteMediaAsset(input: {
   ownerUserId: string;
   assetId: string;
@@ -937,6 +1092,28 @@ export async function deleteMediaAsset(input: {
   try {
     await deleteDurableMediaObject(record.objectKey);
     await storage.delete(metadataKey(input.assetId));
+
+    try {
+      const indexKey = projectIndexKey(
+        record.ownerUserId,
+        record.projectId,
+      );
+      const stored = await storage.get<string[]>(indexKey);
+
+      if (Array.isArray(stored)) {
+        const remaining = stored.filter(
+          (value) => value !== input.assetId,
+        );
+
+        if (remaining.length > 0) {
+          await storage.set(indexKey, remaining);
+        } else {
+          await storage.delete(indexKey);
+        }
+      }
+    } catch {
+      // Best-effort index cleanup; metadata is already removed.
+    }
 
     return { success: true };
   } catch (error) {

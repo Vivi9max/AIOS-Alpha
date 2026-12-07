@@ -412,6 +412,134 @@ export async function reserveExecutionUsageAtomic(
   };
 }
 
+export interface AtomicProjectMediaIndexResult {
+  ownerUserId: string;
+  projectId: string;
+  assetIds: string[];
+  added: boolean;
+  removed: boolean;
+}
+
+const PROJECT_MEDIA_INDEX_ADD_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "local record = nil",
+  "if raw then local ok, parsed = pcall(cjson.decode, raw); if ok and type(parsed) == 'table' then record = parsed end end",
+  "if not record or record.ownerUserId ~= ARGV[1] or record.projectId ~= ARGV[2] or type(record.assetIds) ~= 'table' then record = {ownerUserId=ARGV[1], projectId=ARGV[2], assetIds={}} end",
+  "local assetId = ARGV[3]",
+  "local added = false",
+  "local exists = false",
+  "for _, existing in ipairs(record.assetIds) do if existing == assetId then exists = true; break end end",
+  "if not exists then record.assetIds[#record.assetIds + 1] = assetId; added = true end",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "return cjson.encode({ownerUserId=record.ownerUserId, projectId=record.projectId, assetIds=record.assetIds, added=added})",
+].join("\n");
+
+const PROJECT_MEDIA_INDEX_REMOVE_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "if not raw then return cjson.encode({ownerUserId=ARGV[1], projectId=ARGV[2], assetIds={}, removed=false}) end",
+  "local ok, record = pcall(cjson.decode, raw)",
+  "if not ok or type(record) ~= 'table' or record.ownerUserId ~= ARGV[1] or record.projectId ~= ARGV[2] or type(record.assetIds) ~= 'table' then return cjson.encode({ownerUserId=ARGV[1], projectId=ARGV[2], assetIds={}, removed=false}) end",
+  "local assetId = ARGV[3]",
+  "local nextIds = {}",
+  "local removed = false",
+  "for _, existing in ipairs(record.assetIds) do if existing == assetId then removed = true else nextIds[#nextIds + 1] = existing end end",
+  "if removed then redis.call('SET', KEYS[1], cjson.encode({ownerUserId=record.ownerUserId, projectId=record.projectId, assetIds=nextIds})) end",
+  "return cjson.encode({ownerUserId=record.ownerUserId, projectId=record.projectId, assetIds=nextIds, removed=removed})",
+].join("\n");
+
+function normalizeAtomicProjectMediaIndexResult(
+  value: unknown,
+): AtomicProjectMediaIndexResult {
+  if (!value || typeof value !== "object") {
+    throw new Error(
+      "Redis returned an invalid project media index result.",
+    );
+  }
+
+  const parsed =
+    value as Partial<AtomicProjectMediaIndexResult>;
+
+  if (
+    typeof parsed.ownerUserId !== "string" ||
+    typeof parsed.projectId !== "string" ||
+    !Array.isArray(parsed.assetIds)
+  ) {
+    throw new Error(
+      "Redis returned an invalid project media index record.",
+    );
+  }
+
+  const assetIds =
+    parsed.assetIds.filter(
+      (entry): entry is string =>
+        typeof entry === "string" && entry.length > 0,
+    );
+
+  return {
+    ownerUserId: parsed.ownerUserId,
+    projectId: parsed.projectId,
+    assetIds,
+    added: parsed.added === true,
+    removed: parsed.removed === true,
+  };
+}
+
+export async function addProjectMediaAssetAtomic(
+  key: string,
+  ownerUserId: string,
+  projectId: string,
+  assetId: string,
+): Promise<AtomicProjectMediaIndexResult> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      PROJECT_MEDIA_INDEX_ADD_SCRIPT,
+      "1",
+      key,
+      ownerUserId,
+      projectId,
+      assetId,
+    ]);
+
+  if (typeof result !== "string") {
+    throw new Error(
+      "Redis returned an invalid atomic project media index result.",
+    );
+  }
+
+  return normalizeAtomicProjectMediaIndexResult(
+    JSON.parse(result),
+  );
+}
+
+export async function removeProjectMediaAssetAtomic(
+  key: string,
+  ownerUserId: string,
+  projectId: string,
+  assetId: string,
+): Promise<AtomicProjectMediaIndexResult> {
+  const result =
+    await executeRedis<string>([
+      "EVAL",
+      PROJECT_MEDIA_INDEX_REMOVE_SCRIPT,
+      "1",
+      key,
+      ownerUserId,
+      projectId,
+      assetId,
+    ]);
+
+  if (typeof result !== "string") {
+    throw new Error(
+      "Redis returned an invalid atomic project media index result.",
+    );
+  }
+
+  return normalizeAtomicProjectMediaIndexResult(
+    JSON.parse(result),
+  );
+}
+
 export const redisStorage: StorageAdapter = {
   mode: "redis",
 

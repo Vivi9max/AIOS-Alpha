@@ -98,6 +98,21 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectMediaAsset = {
+  assetId: string;
+  mediaType: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+  url: string;
+};
+
+type ProjectMediaState = {
+  status: "idle" | "loading" | "success" | "error";
+  assets?: ProjectMediaAsset[];
+  error?: string;
+};
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +271,12 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [openProjectId, setOpenProjectId] =
+    useState<string | null>(null);
+
+  const [projectMedia, setProjectMedia] =
+    useState<Record<string, ProjectMediaState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -565,6 +586,71 @@ export default function ContentFactoryPage() {
         },
       }));
     }
+  }
+
+  const loadProjectMedia = useCallback(
+    async (projectId: string) => {
+      setProjectMedia((current) => ({
+        ...current,
+        [projectId]: {
+          status: "loading",
+        },
+      }));
+
+      try {
+        const response = await fetch(
+          `/api/media?projectId=${encodeURIComponent(projectId)}`,
+          {
+            cache: "no-store",
+          },
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.error || "项目媒体读取失败",
+          );
+        }
+
+        const assets: ProjectMediaAsset[] = Array.isArray(
+          data.assets,
+        )
+          ? (data.assets as ProjectMediaAsset[])
+          : [];
+
+        setProjectMedia((current) => ({
+          ...current,
+          [projectId]: {
+            status: "success",
+            assets,
+          },
+        }));
+      } catch (err) {
+        setProjectMedia((current) => ({
+          ...current,
+          [projectId]: {
+            status: "error",
+            error:
+              err instanceof Error
+                ? err.message
+                : "项目媒体读取失败",
+          },
+        }));
+      }
+    },
+    [],
+  );
+
+  function toggleProjectDetail(projectId: string) {
+    setOpenProjectId((current) => {
+      if (current === projectId) {
+        return null;
+      }
+
+      void loadProjectMedia(projectId);
+      return projectId;
+    });
   }
 
   async function removeProject(
@@ -1126,14 +1212,29 @@ export default function ContentFactoryPage() {
                     }}
                   >
                     <div>
-                      <h3
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleProjectDetail(project.id)
+                        }
+                        aria-expanded={
+                          openProjectId === project.id
+                        }
                         style={{
                           margin: "0 0 6px",
+                          padding: 0,
+                          border: 0,
+                          background: "transparent",
                           fontSize: 17,
+                          fontWeight: 700,
+                          color: "#175cd3",
+                          textAlign: "left",
+                          cursor: "pointer",
+                          textDecoration: "underline",
                         }}
                       >
                         {project.title}
-                      </h3>
+                      </button>
 
                       <p
                         style={{
@@ -1263,6 +1364,381 @@ export default function ContentFactoryPage() {
                       </button>
                     </div>
                   </div>
+
+                  {openProjectId === project.id && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop: "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <h4
+                        style={{
+                          margin: "0 0 10px",
+                          fontSize: 15,
+                          color: "#182230",
+                        }}
+                      >
+                        项目详情与媒体资产库
+                      </h4>
+
+                      <dl
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
+                          gap: 8,
+                          margin: "0 0 14px",
+                        }}
+                      >
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            行业 / 业务类型
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.businessType || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            发布平台
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.platform || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            视频目标
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.goal || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            目标受众
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.audience || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            视觉风格
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.style || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            内容语言
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.language}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            预算范围
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {project.budgetRange || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt style={detailLabelStyle}>
+                            最近更新
+                          </dt>
+                          <dd style={detailValueStyle}>
+                            {new Date(
+                              project.updatedAt,
+                            ).toLocaleString()}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          marginBottom: 10,
+                        }}
+                      >
+                        <strong
+                          style={{
+                            fontSize: 14,
+                            color: "#344054",
+                          }}
+                        >
+                          媒体资产
+                        </strong>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void loadProjectMedia(
+                              project.id,
+                            )
+                          }
+                          style={{
+                            ...buttonStyle("secondary"),
+                            padding: "6px 10px",
+                            fontSize: 12,
+                          }}
+                        >
+                          刷新资产
+                        </button>
+                      </div>
+
+                      {projectMedia[project.id]?.status ===
+                        "loading" && (
+                        <p
+                          role="status"
+                          style={{
+                            margin: 0,
+                            padding: 12,
+                            borderRadius: 10,
+                            background: "#f2f4f7",
+                            color: "#475467",
+                            fontSize: 13,
+                          }}
+                        >
+                          正在读取项目媒体资产…
+                        </p>
+                      )}
+
+                      {projectMedia[project.id]?.status ===
+                        "error" && (
+                        <p
+                          role="alert"
+                          style={{
+                            margin: 0,
+                            padding: 12,
+                            borderRadius: 10,
+                            background: "#fff1f0",
+                            color: "#b42318",
+                            fontSize: 13,
+                          }}
+                        >
+                          {projectMedia[project.id]?.error ||
+                            "项目媒体读取失败"}
+                        </p>
+                      )}
+
+                      {projectMedia[project.id]?.status ===
+                        "success" &&
+                        (projectMedia[project.id]?.assets
+                          ?.length ?? 0) === 0 && (
+                          <p
+                            style={{
+                              margin: 0,
+                              padding: 16,
+                              borderRadius: 12,
+                              border:
+                                "1px dashed #cbd5e1",
+                              color: "#667085",
+                              fontSize: 13,
+                              textAlign: "center",
+                            }}
+                          >
+                            这个项目还没有媒体资产。
+                          </p>
+                        )}
+
+                      {projectMedia[project.id]?.status ===
+                        "success" &&
+                        (projectMedia[project.id]?.assets
+                          ?.length ?? 0) > 0 && (
+                          <div
+                            style={{
+                              display: "grid",
+                              gap: 10,
+                            }}
+                          >
+                            {(
+                              projectMedia[project.id]
+                                ?.assets ?? []
+                            ).map((asset) => {
+                              const isVideo =
+                                asset.mediaType.includes(
+                                  "video",
+                                ) ||
+                                asset.mimeType.includes(
+                                  "video",
+                                );
+                              const isImage =
+                                asset.mediaType.includes(
+                                  "image",
+                                ) ||
+                                asset.mimeType.includes(
+                                  "image",
+                                );
+                              const isAudio =
+                                asset.mediaType.includes(
+                                  "audio",
+                                ) ||
+                                asset.mimeType.includes(
+                                  "audio",
+                                );
+
+                              return (
+                                <div
+                                  key={asset.assetId}
+                                  style={{
+                                    border:
+                                      "1px solid #e4e7ec",
+                                    borderRadius: 12,
+                                    padding: 12,
+                                    background:
+                                      "#fafbfc",
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      flexWrap: "wrap",
+                                      justifyContent:
+                                        "space-between",
+                                      gap: 8,
+                                      marginBottom: 8,
+                                    }}
+                                  >
+                                    <strong
+                                      style={{
+                                        fontSize: 13,
+                                        color:
+                                          "#182230",
+                                        wordBreak:
+                                          "break-all",
+                                      }}
+                                    >
+                                      {asset.mediaType ||
+                                        "asset"}
+                                    </strong>
+
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        color:
+                                          "#475467",
+                                        background:
+                                          "#f2f4f7",
+                                        borderRadius: 20,
+                                        padding:
+                                          "3px 9px",
+                                      }}
+                                    >
+                                      {formatBytes(
+                                        asset.sizeBytes,
+                                      )}
+                                      {" · "}
+                                      {new Date(
+                                        asset.createdAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </div>
+
+                                  {isVideo && (
+                                    <video
+                                      controls
+                                      preload="metadata"
+                                      playsInline
+                                      src={asset.url}
+                                      style={{
+                                        width: "100%",
+                                        borderRadius: 10,
+                                        background:
+                                          "#000",
+                                      }}
+                                    />
+                                  )}
+
+                                  {isImage && (
+                                    <img
+                                      src={asset.url}
+                                      alt={
+                                        asset.mediaType ||
+                                        "media asset"
+                                      }
+                                      loading="lazy"
+                                      style={{
+                                        width: "100%",
+                                        borderRadius: 10,
+                                        display: "block",
+                                      }}
+                                    />
+                                  )}
+
+                                  {isAudio && (
+                                    <audio
+                                      controls
+                                      preload="metadata"
+                                      src={asset.url}
+                                      style={{
+                                        width: "100%",
+                                      }}
+                                    />
+                                  )}
+
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      flexWrap: "wrap",
+                                      gap: 8,
+                                      marginTop: 10,
+                                    }}
+                                  >
+                                    <a
+                                      href={asset.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      style={{
+                                        padding:
+                                          "6px 10px",
+                                        borderRadius: 10,
+                                        background:
+                                          "#f2f4f7",
+                                        color: "#344054",
+                                        fontSize: 12,
+                                        fontWeight: 650,
+                                        textDecoration:
+                                          "none",
+                                      }}
+                                    >
+                                      打开
+                                    </a>
+
+                                    <a
+                                      href={asset.url}
+                                      download
+                                      style={{
+                                        padding:
+                                          "6px 10px",
+                                        borderRadius: 10,
+                                        background:
+                                          "#f2f4f7",
+                                        color: "#344054",
+                                        fontSize: 12,
+                                        fontWeight: 650,
+                                        textDecoration:
+                                          "none",
+                                      }}
+                                    >
+                                      下载
+                                    </a>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                    </div>
+                  )}
 
                   {plans[project.id]?.status ===
                     "loading" && (
@@ -1665,6 +2141,39 @@ export default function ContentFactoryPage() {
       </div>
     </main>
   );
+}
+
+const detailLabelStyle: React.CSSProperties = {
+  margin: 0,
+  fontSize: 11,
+  fontWeight: 650,
+  color: "#667085",
+  letterSpacing: 0.3,
+};
+
+const detailValueStyle: React.CSSProperties = {
+  margin: "2px 0 0",
+  fontSize: 13,
+  color: "#182230",
+  lineHeight: 1.5,
+  wordBreak: "break-word",
+};
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "—";
+  }
+
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+
+  return `${value.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
 function buttonStyle(

@@ -153,6 +153,12 @@ export function getStorageMode() {
   return storage.mode;
 }
 
+export function isRedisStorageAvailable():
+  boolean {
+  return baseStorage.mode ===
+    "redis";
+}
+
 export function getWorkspaceId():
   string {
   return workspaceId;

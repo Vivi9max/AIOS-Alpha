@@ -20,3 +20,33 @@ export interface StorageAdapter {
     error?: string;
   }>;
 }
+
+export interface ProjectMediaIndexEntry {
+  assetId: string;
+  ownerUserId: string;
+  projectId: string;
+  createdAt: string;
+}
+
+export interface ProjectMediaIndexResult {
+  success: boolean;
+  entries: ProjectMediaIndexEntry[];
+  error?: string;
+}
+
+export interface ProjectMediaIndexAdapter {
+  addEntry(
+    entry: ProjectMediaIndexEntry
+  ): Promise<void>;
+
+  removeEntry(
+    ownerUserId: string,
+    projectId: string,
+    assetId: string
+  ): Promise<void>;
+
+  listEntries(
+    ownerUserId: string,
+    projectId: string
+  ): Promise<ProjectMediaIndexResult>;
+}

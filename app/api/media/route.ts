@@ -72,7 +72,12 @@ import {
   persistMediaAsset,
   retrieveMediaAsset,
   deleteMediaAsset,
+  listProjectMediaAssets,
 } from "@/lib/runtime/media/durable-storage";
+
+import {
+  getProject,
+} from "@/lib/runtime/projects/store";
 
 interface ResolvedMediaPrincipal {
   principal: string;
@@ -1939,6 +1944,101 @@ export async function GET(
     resolveAlphaIdentity(
       request,
     );
+
+  const projectId =
+    request.nextUrl.searchParams.get(
+      "projectId",
+    );
+
+  if (projectId) {
+    const projectSession =
+      await requireMediaPrincipal(request);
+
+    if (!projectSession) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MEDIA_SESSION_UNAUTHORIZED",
+          content: "A valid signed media session is required.",
+        },
+        401,
+      );
+    }
+
+    const normalizedProjectId =
+      projectId.trim();
+
+    if (!normalizedProjectId) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MEDIA_PROJECT_ID_REQUIRED",
+          content: "A project ID is required.",
+        },
+        400,
+      );
+    }
+
+    const project =
+      await getProject(
+        normalizedProjectId,
+      );
+
+    if (
+      !project ||
+      project.ownerUserId !==
+        projectSession.principal
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "MEDIA_PROJECT_NOT_FOUND",
+          content:
+            "Project could not be found for the current media session.",
+        },
+        404,
+      );
+    }
+
+    const listing =
+      await listProjectMediaAssets({
+        ownerUserId:
+          projectSession.principal,
+        projectId:
+          normalizedProjectId,
+      });
+
+    if (!listing.success) {
+      return jsonResponse(
+        {
+          success: false,
+          code:
+            listing.code ||
+            "MEDIA_PROJECT_LIST_FAILED",
+          content:
+            listing.error ||
+            "Unable to list project media assets.",
+        },
+        502,
+      );
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        code: "MEDIA_PROJECT_ASSETS_LISTED",
+        projectId:
+          normalizedProjectId,
+        assets:
+          listing.assets,
+        count:
+          listing.assets.length,
+        timestamp:
+          Date.now(),
+      },
+      200,
+    );
+  }
 
   const assetId =
     request.nextUrl.searchParams.get(
