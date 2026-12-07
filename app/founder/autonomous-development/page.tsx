@@ -105,6 +105,10 @@ type Result = {
   status?: TaskStatus | "starting";
   repository?: string;
   branch?: string;
+  branches?: BranchOption[];
+  defaultBranch?: string;
+  baseBranch?: string;
+  createdBranch?: string;
   taskId?: string;
   tasks?: Task[];
   task?: Task;
@@ -115,6 +119,18 @@ type Result = {
   commitShaConsistent?: boolean;
   missingEvidence?: string[];
 };
+
+type BranchOption = {
+  name: string;
+  commitSha?: string;
+  protected?: boolean;
+};
+
+const DEFAULT_BRANCH =
+  "feat/ad-branch-control-c173";
+
+const DEFAULT_BASE_BRANCH =
+  "main";
 
 const DEFAULT_OBJECTIVE =
   "例如：把 /cn 页面做成正常用户可用的 AIOS CN 工作区，并保持现有 API 与 Founder 权限边界不变。";
@@ -278,6 +294,39 @@ export default function FounderAutonomousDevelopmentPage() {
   const [running, setRunning] =
     useState(false);
 
+  const [branches, setBranches] =
+    useState<BranchOption[]>([]);
+
+  const [branchesLoading, setBranchesLoading] =
+    useState(false);
+
+  const [branchesError, setBranchesError] =
+    useState("");
+
+  const [branchesAuthorized, setBranchesAuthorized] =
+    useState(false);
+
+  const [selectedBranch, setSelectedBranch] =
+    useState(DEFAULT_BRANCH);
+
+  const [baseBranch, setBaseBranch] =
+    useState(DEFAULT_BASE_BRANCH);
+
+  const [newBranchName, setNewBranchName] =
+    useState("");
+
+  const [creatingBranch, setCreatingBranch] =
+    useState(false);
+
+  const [branchCreateError, setBranchCreateError] =
+    useState("");
+
+  const [branchCreateNotice, setBranchCreateNotice] =
+    useState("");
+
+  const [taskBranch, setTaskBranch] =
+    useState("");
+
   const [result, setResult] =
     useState<Result | null>(null);
 
@@ -308,6 +357,7 @@ export default function FounderAutonomousDevelopmentPage() {
 
     if (storedKey) {
       setAccessKey(storedKey);
+      void loadBranches(storedKey);
     }
 
     return () => {
@@ -337,6 +387,286 @@ export default function FounderAutonomousDevelopmentPage() {
     Authorization:
       `Bearer ${key}`,
   });
+
+  const loadBranches = async (
+    key: string,
+  ): Promise<BranchOption[]> => {
+    const trimmedKey = key.trim();
+
+    if (!trimmedKey) {
+      setBranchesAuthorized(false);
+      setBranchesError(
+        "请输入 Founder Access Key 以加载 GitHub 分支。",
+      );
+      return [];
+    }
+
+    setBranchesLoading(true);
+    setBranchesError("");
+
+    try {
+      const response = await fetch(
+        "/api/founder/autonomous-development/branches",
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: getHeaders(trimmedKey),
+        },
+      );
+
+      let data: Result = {};
+
+      try {
+        data = (await response.json()) as Result;
+      } catch {
+        data = {
+          ok: false,
+          success: false,
+          code: "BRANCHES_RESPONSE_INVALID",
+          error:
+            "AIOS returned an invalid branches response.",
+        };
+      }
+
+      if (!response.ok) {
+        if (
+          data.code === "FOUNDER_UNAUTHORIZED" ||
+          data.code === "FOUNDER_NOT_CONFIGURED"
+        ) {
+          setBranchesAuthorized(false);
+          setBranchesError(
+            data.error ||
+              "Founder authorization failed.",
+          );
+          return [];
+        }
+
+        setBranchesAuthorized(true);
+        setBranchesError(
+          data.error ||
+            `Branch list request failed (${response.status})`,
+        );
+        return [];
+      }
+
+      setBranchesAuthorized(true);
+
+      const list = Array.isArray(data.branches)
+        ? data.branches.filter(
+            (branch) =>
+              branch &&
+              typeof branch.name === "string" &&
+              branch.name.trim().length > 0,
+          )
+        : [];
+
+      setBranches(list);
+
+      if (list.length === 0) {
+        setBranchesError(
+          "GitHub 仓库当前没有可用分支。",
+        );
+      }
+
+      setSelectedBranch((previous) => {
+        if (
+          previous &&
+          list.some(
+            (branch) =>
+              branch.name === previous,
+          )
+        ) {
+          return previous;
+        }
+
+        if (
+          list.some(
+            (branch) =>
+              branch.name === DEFAULT_BRANCH,
+          )
+        ) {
+          return DEFAULT_BRANCH;
+        }
+
+        if (
+          typeof data.defaultBranch === "string" &&
+          list.some(
+            (branch) =>
+              branch.name === data.defaultBranch,
+          )
+        ) {
+          return data.defaultBranch;
+        }
+
+        if (list.length > 0) {
+          return list[0].name;
+        }
+
+        return DEFAULT_BRANCH;
+      });
+
+      setBaseBranch((previous) => {
+        if (
+          previous &&
+          list.some(
+            (branch) =>
+              branch.name === previous,
+          )
+        ) {
+          return previous;
+        }
+
+        if (
+          list.some(
+            (branch) =>
+              branch.name === DEFAULT_BASE_BRANCH,
+          )
+        ) {
+          return DEFAULT_BASE_BRANCH;
+        }
+
+        if (
+          typeof data.defaultBranch === "string" &&
+          list.some(
+            (branch) =>
+              branch.name === data.defaultBranch,
+          )
+        ) {
+          return data.defaultBranch;
+        }
+
+        if (list.length > 0) {
+          return list[0].name;
+        }
+
+        return DEFAULT_BASE_BRANCH;
+      });
+
+      return list;
+    } catch (loadError) {
+      setBranchesAuthorized(false);
+      setBranchesError(
+        loadError instanceof Error
+          ? loadError.message
+          : "Branch list request failed.",
+      );
+      return [];
+    } finally {
+      setBranchesLoading(false);
+    }
+  };
+
+  const handleCreateBranch = async () => {
+    const key = accessKey.trim();
+
+    if (!key) {
+      setBranchCreateError(
+        "请输入 Founder Access Key 后再创建分支。",
+      );
+      return;
+    }
+
+    const branchName = newBranchName.trim();
+
+    if (!branchName) {
+      setBranchCreateError(
+        "请输入要创建的分支名称。",
+      );
+      return;
+    }
+
+    if (!baseBranch) {
+      setBranchCreateError(
+        "请选择用于创建新分支的 Base Branch。",
+      );
+      return;
+    }
+
+    setCreatingBranch(true);
+    setBranchCreateError("");
+    setBranchCreateNotice("");
+
+    try {
+      const response = await fetch(
+        "/api/founder/autonomous-development/branches",
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: getHeaders(key),
+          body: JSON.stringify({
+            branch: branchName,
+            baseBranch,
+          }),
+        },
+      );
+
+      let data: Result = {};
+
+      try {
+        data = (await response.json()) as Result;
+      } catch {
+        data = {
+          ok: false,
+          success: false,
+          code: "BRANCHES_RESPONSE_INVALID",
+          error:
+            "AIOS returned an invalid branches response.",
+        };
+      }
+
+      if (!response.ok) {
+        if (
+          data.code === "FOUNDER_UNAUTHORIZED" ||
+          data.code === "FOUNDER_NOT_CONFIGURED"
+        ) {
+          clearFounderSession();
+          setBranchesAuthorized(false);
+        }
+
+        setBranchCreateError(
+          data.error ||
+            `Branch creation failed (${response.status})`,
+        );
+        return;
+      }
+
+      const createdName =
+        typeof data.branch === "string" &&
+        data.branch.trim().length > 0
+          ? data.branch
+          : typeof data.createdBranch === "string" &&
+              data.createdBranch.trim().length > 0
+            ? data.createdBranch
+            : branchName;
+
+      setBranchCreateNotice(
+        `已创建分支 ${createdName}，基于 ${baseBranch}。`,
+      );
+
+      setNewBranchName("");
+
+      const refreshed = await loadBranches(key);
+
+      if (
+        refreshed.some(
+          (branch) =>
+            branch.name === createdName,
+        )
+      ) {
+        setSelectedBranch(createdName);
+      } else {
+        setSelectedBranch(createdName);
+      }
+    } catch (createError) {
+      setBranchCreateError(
+        createError instanceof Error
+          ? createError.message
+          : "Branch creation failed.",
+      );
+    } finally {
+      setCreatingBranch(false);
+    }
+  };
 
   const clearPolling = () => {
     if (pollTimerRef.current) {
@@ -864,6 +1194,15 @@ export default function FounderAutonomousDevelopmentPage() {
       return;
     }
 
+    if (!selectedBranch) {
+      setError(
+        "请选择要执行 Autonomous Development 的 GitHub 分支。",
+      );
+      return;
+    }
+
+    const requestBranch = selectedBranch;
+
     clearPolling();
     clearHeartbeat();
 
@@ -888,10 +1227,14 @@ export default function FounderAutonomousDevelopmentPage() {
         "AUTONOMOUS_DEVELOPMENT_STARTING",
       objective:
         requestObjective,
+      branch:
+        requestBranch,
       status: "starting",
       message:
         "正在启动 AIOS Autonomous Development。",
     });
+
+    setTaskBranch("");
 
     try {
       const response =
@@ -908,6 +1251,8 @@ export default function FounderAutonomousDevelopmentPage() {
                 "autonomous",
               objective:
                 requestObjective,
+              branch:
+                requestBranch,
             }),
           },
         );
@@ -948,6 +1293,14 @@ export default function FounderAutonomousDevelopmentPage() {
       }
 
       setResult(data);
+
+      const returnedBranch =
+        data.task?.branch ??
+        data.tasks?.[0]?.branch ??
+        data.branch ??
+        requestBranch;
+
+      setTaskBranch(returnedBranch);
 
       const taskId =
         data.taskId ??
@@ -1080,6 +1433,17 @@ export default function FounderAutonomousDevelopmentPage() {
   const currentTask =
     result?.task ??
     result?.tasks?.[0];
+
+  const displayTaskBranch =
+    currentTask?.branch ??
+    taskBranch ??
+    result?.branch ??
+    selectedBranch;
+
+  const displayRepository =
+    currentTask?.repository ??
+    result?.repository ??
+    "Vivi9max/AIOS-Alpha";
 
   const changedPaths =
     currentTask?.changedPaths ?? [];
