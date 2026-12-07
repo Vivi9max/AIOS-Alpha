@@ -33,6 +33,15 @@ import {
 const REPOSITORY = "Vivi9max/AIOS-Alpha";
 const BRANCH = "feat/ad-branch-control-c173";
 
+function resolveTargetBranch(
+  branch?: string,
+) {
+  const normalized =
+    (branch || "").trim();
+
+  return normalized || BRANCH;
+}
+
 const MAX_DISCOVERY_ENTRIES = 220;
 const MAX_TARGET_FILES = 6;
 
@@ -321,6 +330,7 @@ type DiscoveryEntry = {
 async function discoverPath(
   node: DiscoveryNode,
   accessToken?: string,
+  ref: string = BRANCH,
 ): Promise<{
   node: DiscoveryNode;
   entries: DiscoveryEntry[];
@@ -329,7 +339,7 @@ async function discoverPath(
     await listGitHubPath({
       repo: REPOSITORY,
       path: node.path,
-      ref: BRANCH,
+      ref,
       accessToken,
     });
 
@@ -353,6 +363,7 @@ async function discoverPath(
 async function discoverRepositoryPaths(
   objective: string,
   accessToken?: string,
+  ref: string = BRANCH,
 ) {
   const roots = [
     "app",
@@ -406,7 +417,7 @@ async function discoverRepositoryPaths(
       const results =
         await Promise.all(
           batch.map(
-            (node) => discoverPath(node, accessToken),
+            (node) => discoverPath(node, accessToken, ref),
           ),
         );
 
@@ -558,6 +569,7 @@ function buildPlannerPrompt(
   objective: string,
   discoveredPaths: string[],
   developmentPrompt: string,
+  targetBranch: string = BRANCH,
 ) {
   const context =
     discoveredPaths.join(
@@ -569,7 +581,7 @@ function buildPlannerPrompt(
     "",
     "AUTONOMOUS DEVELOPMENT REQUEST",
     `Repository: ${REPOSITORY}`,
-    `Branch: ${BRANCH}`,
+    `Branch: ${targetBranch}`,
     "",
     "USER OBJECTIVE:",
     objective,
@@ -777,6 +789,7 @@ function buildPatchPrompt(
   targetPath: string,
   targetContent: string,
   developmentPrompt: string,
+  targetBranch: string = BRANCH,
 ) {
   const boundedContent =
     targetContent.slice(
@@ -789,7 +802,7 @@ function buildPatchPrompt(
     "",
     "AUTONOMOUS DEVELOPMENT PATCH REQUEST",
     `Repository: ${REPOSITORY}`,
-    `Branch: ${BRANCH}`,
+    `Branch: ${targetBranch}`,
     `Target: ${targetPath}`,
     "",
     "USER OBJECTIVE:",
@@ -1549,6 +1562,7 @@ async function generatePatch(
   currentContent: string,
   developmentPrompt: string,
   repairContext?: string,
+  targetBranch: string = BRANCH,
 ) {
   let lastError =
     "AIOS_PATCH_EMPTY";
@@ -1569,6 +1583,7 @@ async function generatePatch(
           targetPath,
           currentContent,
           developmentPrompt,
+          targetBranch,
         ),
         [
           "",
@@ -1837,10 +1852,16 @@ export async function executeAutonomousDevelopmentAgent(
     objective: string;
     taskId?: string;
     accessToken?: string;
+    branch?: string;
   },
 ): Promise<AutonomousDevelopmentAgentResult> {
   const objective =
     input.objective.trim();
+
+  const targetBranch =
+    resolveTargetBranch(
+      input.branch,
+    );
 
   const changedPaths: string[] =
     [];
@@ -1884,7 +1905,7 @@ export async function executeAutonomousDevelopmentAgent(
 
   const resultBase = () => ({
     repository: REPOSITORY,
-    branch: stagingBranch || BRANCH,
+    branch: stagingBranch || targetBranch,
     objective,
     developmentPrompt,
     discoveredPaths,
@@ -1955,10 +1976,10 @@ export async function executeAutonomousDevelopmentAgent(
 
     if (
       task &&
-      task.branch !== BRANCH
+      task.branch !== targetBranch
     ) {
       throw new Error(
-        `AUTONOMOUS_BRANCH_MISMATCH: Task branch "${task.branch}" does not match bootstrap branch "${BRANCH}".`,
+        `AUTONOMOUS_BRANCH_MISMATCH: Task branch "${task.branch}" does not match target branch "${targetBranch}".`,
       );
     }
 
@@ -2041,6 +2062,7 @@ export async function executeAutonomousDevelopmentAgent(
         await discoverRepositoryPaths(
           objective,
           input.accessToken,
+          targetBranch,
         );
 
       if (
@@ -2078,6 +2100,7 @@ export async function executeAutonomousDevelopmentAgent(
                 objective,
                 discoveredPaths,
                 developmentPrompt,
+                targetBranch,
               ),
               attempt > 1
                 ? [
@@ -2175,6 +2198,7 @@ export async function executeAutonomousDevelopmentAgent(
         await readFile(
           targetPath,
           input.accessToken,
+          targetBranch,
         );
 
       const currentContent =
@@ -2209,6 +2233,8 @@ export async function executeAutonomousDevelopmentAgent(
           targetPath,
           currentContent,
           developmentPrompt,
+          undefined,
+          targetBranch,
         );
 
       const patchedContent =
@@ -2244,6 +2270,7 @@ export async function executeAutonomousDevelopmentAgent(
       originalContents,
       patchedContents,
       input.accessToken,
+      targetBranch,
     );
 
     updateAutonomousDevelopmentTask(
@@ -2281,7 +2308,7 @@ export async function executeAutonomousDevelopmentAgent(
       objective,
       taskId,
       repository: REPOSITORY,
-      baseBranch: BRANCH,
+      baseBranch: targetBranch,
       accessToken: input.accessToken,
       commitMessage: buildAutonomousCommitMessage(objective),
       files: targetPaths.map((path) => ({
@@ -2377,7 +2404,7 @@ export async function executeAutonomousDevelopmentAgent(
         await readFile(
           repairTarget,
           input.accessToken,
-          stagingBranch || BRANCH,
+          stagingBranch || targetBranch,
         );
 
       const repairContext = [
@@ -2413,6 +2440,7 @@ export async function executeAutonomousDevelopmentAgent(
           current.content,
           developmentPrompt,
           repairContext,
+          stagingBranch || targetBranch,
         );
 
       const patchedContent =
@@ -2456,7 +2484,7 @@ export async function executeAutonomousDevelopmentAgent(
         repairOriginalContents,
         repairPatchedContents,
         input.accessToken,
-        stagingBranch || BRANCH,
+        stagingBranch || targetBranch,
       );
 
       updateAutonomousDevelopmentTask(
@@ -2492,7 +2520,7 @@ export async function executeAutonomousDevelopmentAgent(
         objective: `${objective}\nVercel repair round ${repairRounds}.`,
         taskId: `${taskId}-repair-${repairRounds}`,
         repository: REPOSITORY,
-        baseBranch: stagingBranch || BRANCH,
+        baseBranch: stagingBranch || targetBranch,
         accessToken: input.accessToken,
         commitMessage: buildAutonomousCommitMessage(objective, repairRounds),
         files: [{ path: repairTarget, content: finalContent }],
