@@ -1987,6 +1987,7 @@ export async function GET(
     const asset =
       await retrieveMediaAsset({
         ownerUserId: mediaSession.principal,
+        projectOwnerId: identity.userId,
         assetId,
       });
 
