@@ -676,7 +676,7 @@ export async function POST(request: NextRequest) {
         await executeWithHeartbeatWatchdog(
           claimedTask.id,
           objective,
-          claimedTask.branch,
+          claimedTask.branch ?? branch,
           githubAuth.accessToken,
         );
 
