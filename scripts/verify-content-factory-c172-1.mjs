@@ -418,19 +418,31 @@ check(
 );
 
 check(
+  "media-route-content-factory-owner",
+  mediaRoute.includes("readContentFactorySession(request)") &&
+    mediaRoute.includes("listOwnerProjects(session.ownerId)") &&
+    mediaRoute.includes("project.ownerId !== session.ownerId") &&
+    mediaRoute.includes("resolveVerifiedContentFactoryProject"),
+  "Content Factory media ownership is derived from the signed session and verified project owner.",
+);
+
+check(
   "media-route-video-owner-principal",
-  /ownerUserId\s*:\s*videoMediaSession!?\.principal/.test(
+  /ownerUserId\s*:\s*contentFactorySession\?\.ownerId\s*\|\|\s*videoMediaSession!\.principal/.test(
     mediaRoute,
   ),
-  "Google video persistence and retrieval use the verified video media principal.",
+  "Google video persistence uses Content Factory owner first and legacy media principal as fallback.",
 );
 
 check(
   "media-route-retrieval-uses-principal",
-  /retrieveMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*(?:mediaSession|videoMediaSession)!?\.principal/.test(
+  /retrieveMediaAsset\(\s*\{\s*ownerUserId:\s*contentFactorySession\.ownerId/.test(
     mediaRoute,
-  ),
-  "Asset retrieval passes the resolved media principal.",
+  ) &&
+    /retrieveMediaAsset\(\s*\{\s*ownerUserId:\s*legacyMediaSession\.principal/.test(
+      mediaRoute,
+    ),
+  "Asset retrieval supports unified Content Factory ownership and legacy media-session compatibility.",
 );
 
 check(
@@ -438,24 +450,41 @@ check(
   /persistMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*mediaPrincipal/.test(
     mediaRoute,
   ),
-  "Media persistence receives mediaPrincipal.",
+  "Media persistence receives the resolved media owner.",
 );
 
 check(
   "media-route-delete-uses-principal",
-  /deleteMediaAsset\(\s*\{[\s\S]{0,300}?ownerUserId\s*:\s*videoMediaSession!?\.principal/.test(
+  /deleteMediaAsset\(\s*\{\s*ownerUserId:\s*contentFactorySession\?\.ownerId\s*\|\|\s*videoMediaSession!\.principal/.test(
     mediaRoute,
   ),
-  "Media asset deletion uses the verified video media principal.",
+  "Google video cleanup uses the same unified owner with legacy fallback.",
 );
 
 check(
   "media-route-post-principal-chain",
-  mediaRoute.includes("mediaPrincipal") &&
-    /executeMediaRequest\(\s*body\s*,\s*mediaSession\.principal\s*,/.test(
+  mediaRoute.includes("mediaOwnerId") &&
+    /executeMediaRequest\(\s*body\s*,\s*mediaOwnerId\s*,/.test(
       mediaRoute,
     ),
-  "POST passes mediaSession.principal through executeMediaRequest.",
+  "POST passes the verified Content Factory owner or legacy fallback into media execution.",
+);
+
+check(
+  "media-route-project-id-validation",
+  mediaRoute.includes("CONTENT_FACTORY_PROJECT_INVALID") &&
+    mediaRoute.includes("CONTENT_FACTORY_PROJECT_FORBIDDEN") &&
+    mediaRoute.includes("body.projectId") &&
+    mediaRoute.includes("requestedVideoProjectId"),
+  "Media requests validate supplied Content Factory project IDs and reject unauthorized projects.",
+);
+
+check(
+  "media-route-legacy-asset-compatibility",
+  mediaRoute.includes("legacyMediaSession") &&
+    mediaRoute.includes("Preserve access to assets created before owner unification.") &&
+    mediaRoute.includes("legacyMediaSession.principal"),
+  "Previously persisted media assets remain accessible through the legacy media session.",
 );
 
 check(
