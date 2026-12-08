@@ -25,6 +25,7 @@ import {
 import {
   buildAutonomousDevelopmentPrompt,
   extractExplicitRepositoryPaths,
+  extractExplicitNewFilePaths,
 } from "@/lib/github/autonomous-development-prompt";
 import {
   runAutonomousDevelopmentSafetyGate,
@@ -196,6 +197,12 @@ type PatchOperation = {
   operation: "replace";
   search: string;
   replace: string;
+};
+
+type NewFileOperation = {
+  path: string;
+  operation: "create";
+  content: string;
 };
 
 async function runBrain(
@@ -782,6 +789,70 @@ function parsePlannerResult(
   }
 
   return unique;
+}
+
+function buildNewFilePrompt(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+  targetBranch: string = BRANCH,
+) {
+  return [
+    developmentPrompt,
+    "",
+    "AUTONOMOUS NEW FILE CREATION REQUEST",
+    `Repository: ${REPOSITORY}`,
+    `Branch: ${targetBranch}`,
+    `New file: ${targetPath}`,
+    "",
+    "USER OBJECTIVE:",
+    objective,
+    "",
+    "The file does not exist on the target branch.",
+    "Generate the complete, production-ready source for this new file.",
+    "Do not output SEARCH/REPLACE patches.",
+    "Do not output Markdown code fences.",
+    "Do not output explanations.",
+    "Do not use TODO, placeholder, ellipsis, or omitted sections.",
+    "Do not fabricate repository dependencies, modules, or exports that are not real.",
+    "Reuse only existing repository modules and Next.js/TypeScript conventions.",
+    "Return only the complete file content wrapped between:",
+    "AIOS_NEW_FILE_BEGIN",
+    "AIOS_NEW_FILE_END",
+  ].join("\n");
+}
+
+function parseNewFileContent(
+  content: string,
+  expectedPath: string,
+) {
+  const match =
+    content.match(
+      /AIOS_NEW_FILE_BEGIN\s*\r?\n([\s\S]*?)\r?\nAIOS_NEW_FILE_END/i,
+    );
+
+  if (!match) {
+    throw new Error(
+      `AIOS_NEW_FILE_FORMAT_INVALID: ${expectedPath}`,
+    );
+  }
+
+  const body =
+    (match[1] || "").replace(
+      /\r\n/g,
+      "\n",
+    );
+
+  if (
+    body.length >
+    200000
+  ) {
+    throw new Error(
+      `AIOS_NEW_FILE_TOO_LARGE: ${expectedPath}`,
+    );
+  }
+
+  return body;
 }
 
 function buildPatchPrompt(
@@ -1673,6 +1744,98 @@ async function generatePatch(
   );
 }
 
+async function generateNewFile(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+  targetBranch: string = BRANCH,
+) {
+  let lastError =
+    "AIOS_NEW_FILE_EMPTY";
+
+  for (
+    let attempt = 1;
+    attempt <=
+    MAX_PATCH_ATTEMPTS;
+    attempt += 1
+  ) {
+    const prompt =
+      [
+        buildNewFilePrompt(
+          objective,
+          targetPath,
+          developmentPrompt,
+          targetBranch,
+        ),
+        attempt > 1
+          ? [
+              "",
+              "PREVIOUS NEW FILE ATTEMPT ERROR:",
+              lastError,
+              "",
+              "Regenerate the complete file content.",
+              "Do not include TODO, placeholder, or omitted sections.",
+            ].join("\n")
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+    const response =
+      await runBrain(
+        prompt,
+        [
+          "AIOS Autonomous New File Creation Agent",
+          "",
+          "You generate complete production-ready source for a new repository file.",
+          "Return only AIOS_NEW_FILE_BEGIN / AIOS_NEW_FILE_END.",
+          "Do not output SEARCH/REPLACE patches.",
+          "Do not output Markdown code fences.",
+          "Do not output explanations.",
+          "Do not use TODO, placeholder, ellipsis, or omitted sections.",
+          "Do not fabricate repository dependencies.",
+        ].join("\n"),
+      );
+
+    if (
+      !response.success
+    ) {
+      lastError =
+        response.error ||
+        "AIOS new file generation failed.";
+
+      continue;
+    }
+
+    try {
+      const body =
+        parseNewFileContent(
+          response.content,
+          targetPath,
+        );
+
+      if (
+        !body.trim()
+      ) {
+        throw new Error(
+          `AIOS_NEW_FILE_EMPTY: ${targetPath}`,
+        );
+      }
+
+      return body;
+    } catch (error) {
+      lastError =
+        error instanceof Error
+          ? error.message
+          : "AIOS new file validation failed.";
+    }
+  }
+
+  throw new Error(
+    `AIOS_NEW_FILE_GENERATION_FAILED: Failed to generate complete content for "${targetPath}" after ${MAX_PATCH_ATTEMPTS} attempt(s). Last error: ${lastError}`,
+  );
+}
+
 function buildAutonomousCommitMessage(
   objective: string,
   repairRound?: number,
@@ -1992,11 +2155,37 @@ export async function executeAutonomousDevelopmentAgent(
       );
     }
 
+    const explicitNewFilePaths =
+      extractExplicitNewFilePaths(
+        objective,
+      )
+        .filter(isSafePath)
+        .filter(
+          (path, index, list) =>
+            list.indexOf(path) ===
+            index,
+        )
+        .slice(
+          0,
+          MAX_TARGET_FILES,
+        );
+
+    const explicitNewFileSet =
+      new Set(
+        explicitNewFilePaths,
+      );
+
     const explicitTargets =
       extractExplicitRepositoryPaths(
         objective,
       )
         .filter(isSafePath)
+        .filter(
+          (path) =>
+            !explicitNewFileSet.has(
+              path,
+            ),
+        )
         .slice(
           0,
           MAX_TARGET_FILES,
@@ -2004,6 +2193,10 @@ export async function executeAutonomousDevelopmentAgent(
 
     const hasExplicitTargets =
       explicitTargets.length >
+      0;
+
+    const hasExplicitNewFiles =
+      explicitNewFilePaths.length >
       0;
 
     developmentPrompt =
@@ -2032,7 +2225,8 @@ export async function executeAutonomousDevelopmentAgent(
     );
 
     if (
-      hasExplicitTargets
+      hasExplicitTargets ||
+      hasExplicitNewFiles
     ) {
       targetPaths =
         explicitTargets;
@@ -2040,11 +2234,14 @@ export async function executeAutonomousDevelopmentAgent(
       updateAutonomousDevelopmentTask(
         taskId,
         {
-          targetPaths,
+          targetPaths: [
+            ...explicitTargets,
+            ...explicitNewFilePaths,
+          ],
           phase:
             "READING",
           reason:
-            `AIOS skipped recursive discovery and planner because the objective explicitly identified ${targetPaths.length} repository target file(s).`,
+            `AIOS skipped recursive discovery and planner because the objective explicitly identified ${explicitTargets.length} existing target file(s) and ${explicitNewFilePaths.length} new file(s).`,
         },
       );
     } else {
@@ -2155,7 +2352,9 @@ export async function executeAutonomousDevelopmentAgent(
 
     if (
       targetPaths.length ===
-      0
+        0 &&
+      explicitNewFilePaths.length ===
+        0
     ) {
       throw new Error(
         "AIOS_TARGET_RESOLUTION_EMPTY",
@@ -2165,11 +2364,14 @@ export async function executeAutonomousDevelopmentAgent(
     updateAutonomousDevelopmentTask(
       taskId,
       {
-        targetPaths,
+        targetPaths: [
+          ...targetPaths,
+          ...explicitNewFilePaths,
+        ],
         phase:
           "READING",
         reason:
-          `AIOS selected ${targetPaths.length} verified target file(s).`,
+          `AIOS selected ${targetPaths.length} existing target file(s) and ${explicitNewFilePaths.length} new file(s).`,
       },
     );
 
@@ -2180,6 +2382,89 @@ export async function executeAutonomousDevelopmentAgent(
     const patchedContents:
       Record<string, string> =
       {};
+
+    const verifiedNewFilePaths: string[] =
+      [];
+
+    for (
+      const newFilePath of explicitNewFilePaths
+    ) {
+      updateAutonomousDevelopmentTask(
+        taskId,
+        {
+          phase:
+            "READING",
+          reason:
+            `Verifying that new file does not already exist: ${newFilePath}`,
+        },
+      );
+
+      const existing =
+        await readGitHubFile({
+          repo: REPOSITORY,
+          path: newFilePath,
+          ref: targetBranch,
+          accessToken: input.accessToken,
+        });
+
+      if (
+        existing.success &&
+        existing.data &&
+        typeof existing.data.content ===
+          "string" &&
+        existing.data.content.length >
+          0
+      ) {
+        throw new Error(
+          `AIOS_NEW_FILE_ALREADY_EXISTS: ${newFilePath}`,
+        );
+      }
+
+      updateAutonomousDevelopmentTask(
+        taskId,
+        {
+          phase:
+            "GENERATING",
+          reason:
+            `AIOS is generating complete content for new file ${newFilePath}.`,
+        },
+      );
+
+      const generatedContent =
+        await generateNewFile(
+          objective,
+          newFilePath,
+          developmentPrompt,
+          targetBranch,
+        );
+
+      const finalContent =
+        validateFinalSource(
+          newFilePath,
+          generatedContent,
+          createPatchDelimiters(),
+        );
+
+      if (
+        !finalContent.trim()
+      ) {
+        throw new Error(
+          `AIOS_NEW_FILE_EMPTY: ${newFilePath}`,
+        );
+      }
+
+      originalContents[
+        newFilePath
+      ] = "";
+
+      patchedContents[
+        newFilePath
+      ] = finalContent;
+
+      verifiedNewFilePaths.push(
+        newFilePath,
+      );
+    }
 
     for (
       const targetPath of targetPaths
@@ -2265,8 +2550,14 @@ export async function executeAutonomousDevelopmentAgent(
         finalContent;
     }
 
+    const allTargetPaths: string[] =
+      [
+        ...targetPaths,
+        ...verifiedNewFilePaths,
+      ];
+
     await loadSafetyGateRepositoryContext(
-      targetPaths,
+      allTargetPaths,
       originalContents,
       patchedContents,
       input.accessToken,
@@ -2285,7 +2576,7 @@ export async function executeAutonomousDevelopmentAgent(
 
     runSafetyGateOrThrow(
       objective,
-      targetPaths,
+      allTargetPaths,
       originalContents,
       patchedContents,
     );
@@ -2300,7 +2591,7 @@ export async function executeAutonomousDevelopmentAgent(
       },
     );
 
-    for (const targetPath of targetPaths) {
+    for (const targetPath of allTargetPaths) {
       enforceAutonomousWriteBudget();
     }
 
@@ -2311,7 +2602,7 @@ export async function executeAutonomousDevelopmentAgent(
       baseBranch: targetBranch,
       accessToken: input.accessToken,
       commitMessage: buildAutonomousCommitMessage(objective),
-      files: targetPaths.map((path) => ({
+      files: allTargetPaths.map((path) => ({
         path,
         content: patchedContents[path],
       })),
@@ -2327,6 +2618,56 @@ export async function executeAutonomousDevelopmentAgent(
     changedPaths.push(...atomicResult.snapshot.changedPaths);
     commitShas.push(atomicResult.snapshot.stagingCommitSha);
     readbackVerified = true;
+
+    for (
+      const newFilePath of verifiedNewFilePaths
+    ) {
+      const readback =
+        await readGitHubFile({
+          repo: REPOSITORY,
+          path: newFilePath,
+          ref: atomicResult.snapshot.stagingCommitSha,
+          accessToken: input.accessToken,
+        });
+
+      if (
+        !readback.success ||
+        !readback.data ||
+        typeof readback.data.content !==
+          "string"
+      ) {
+        readbackVerified =
+          false;
+
+        throw new Error(
+          `AIOS_NEW_FILE_READBACK_FAILED: ${newFilePath}`,
+        );
+      }
+
+      const expected =
+        (patchedContents[newFilePath] || "")
+          .replace(
+            /\r\n/g,
+            "\n",
+          );
+
+      const actual =
+        readback.data.content.replace(
+          /\r\n/g,
+          "\n",
+        );
+
+      if (
+        actual !== expected
+      ) {
+        readbackVerified =
+          false;
+
+        throw new Error(
+          `AIOS_NEW_FILE_READBACK_MISMATCH: ${newFilePath}`,
+        );
+      }
+    }
 
     updateAutonomousDevelopmentTask(taskId, {
       phase: "READBACK",

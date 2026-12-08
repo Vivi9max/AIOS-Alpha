@@ -12,6 +12,7 @@ export type AutonomousDevelopmentPromptInput = {
   objective: string;
   targetPaths: string[];
   mode: AutonomousDevelopmentPromptMode;
+  newFilePaths?: string[];
 };
 
 const MAX_TARGET_PATHS = 6;
@@ -247,6 +248,39 @@ function buildProgressPolicy() {
   ].join("\n");
 }
 
+function buildNewFileRules(
+  newFilePaths: string[],
+) {
+  const newFileText =
+    newFilePaths.length > 0
+      ? newFilePaths.join(", ")
+      : "None.";
+
+  return [
+    "NEW FILE CREATION",
+    "",
+    "Explicit new-file directive syntax: CREATE FILE: path/to/new-file.ext",
+    "Only paths inside the approved directories are permitted: app/, components/, docs/, lib/, scripts/, tests/, test/, public/, styles/.",
+    "Reject traversal paths, protected paths, forbidden files, duplicate paths, and unsafe extensions or locations.",
+    "Before creating a file, verify against the selected target branch that the path does not already exist.",
+    "Never overwrite an existing file through the create operation.",
+    "Generate complete source content for new files using AIOS Brain, with no placeholder, TODO, omitted sections, or fabricated repository dependencies.",
+    "Existing-file SEARCH/REPLACE behavior must remain unchanged.",
+    "Mixed tasks containing existing-file modifications and new-file creation are supported.",
+    "Reuse the existing Autonomous Development Safety Gate. A new file must be represented as an empty original source and a complete non-empty proposed source, and must pass all applicable safety checks.",
+    "Reuse executeAtomicStaging. Its Git Tree implementation already supports adding new paths. Do not introduce a second GitHub write mechanism.",
+    "Preserve the selected target branch as the atomic staging base.",
+    "Verify the created file by reading it back from the resulting staging commit and comparing its complete content.",
+    "Run the existing Vercel build verification after the commit.",
+    "Preserve existing receipt, commit consistency, heartbeat, write budget, repair limits, and task status behavior.",
+    "Do not modify main or automatically merge any branch.",
+    "Do not introduce new dependencies or paid APIs.",
+    "",
+    "NEW FILE PATHS",
+    newFileText,
+  ].join("\n");
+}
+
 function buildTargetResolutionRules(
   mode: AutonomousDevelopmentPromptMode,
 ) {
@@ -300,6 +334,11 @@ export function buildAutonomousDevelopmentPrompt(
       ? targetPaths.join(", ")
       : "AIOS must determine the smallest valid target files from the real repository.";
 
+  const newFilePaths =
+    uniquePaths(
+      input.newFilePaths ?? [],
+    );
+
   const targetResolutionRules =
     buildTargetResolutionRules(
       input.mode,
@@ -331,6 +370,10 @@ export function buildAutonomousDevelopmentPrompt(
     "",
     "TARGET RESOLUTION RULES",
     targetResolutionRules,
+    "",
+    buildNewFileRules(
+      newFilePaths,
+    ),
     "",
     buildExecutionLoop(),
     "",
