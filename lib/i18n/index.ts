@@ -176,6 +176,9 @@ const messages = {
     "projects.moduleStatus.active": "Active",
     "projects.moduleStatus.ready": "Ready",
     "projects.moduleStatus.planned": "Planned",
+    "projects.loading": "Loading project…",
+    "projects.notFound": "Project not found.",
+    "projects.loadError": "Unable to load project. Please try again.",
   },
 
   "zh-CN": {
@@ -340,6 +343,9 @@ const messages = {
     "projects.moduleStatus.active": "运行中",
     "projects.moduleStatus.ready": "已就绪",
     "projects.moduleStatus.planned": "已规划",
+    "projects.loading": "正在加载项目…",
+    "projects.notFound": "未找到该项目。",
+    "projects.loadError": "项目加载失败，请重试。",
   },
 
   ja: {
@@ -504,6 +510,9 @@ const messages = {
     "projects.moduleStatus.active": "稼働中",
     "projects.moduleStatus.ready": "準備完了",
     "projects.moduleStatus.planned": "計画済み",
+    "projects.loading": "プロジェクトを読み込み中…",
+    "projects.notFound": "プロジェクトが見つかりません。",
+    "projects.loadError": "プロジェクトを読み込めませんでした。もう一度お試しください。",
   },
 } as const;
 

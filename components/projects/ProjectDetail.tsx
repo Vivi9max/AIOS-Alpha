@@ -11,6 +11,14 @@ export default function ProjectDetail({ project }: { project: Project }) {
   const copy = projectCopy(locale, project);
   const statusColor = getProjectStatusColor(project.status);
 
+  if (!project) {
+    return (
+      <div style={{ width: "100%", maxWidth: 820, margin: "0 auto", color: "#111827", padding: 22 }}>
+        <p style={{ margin: 0, color: "#6b7280" }}>{t("projects.notFound" as MessageKey)}</p>
+      </div>
+    );
+  }
+
   return (
     <div style={{ width: "100%", maxWidth: 820, margin: "0 auto", color: "#111827" }}>
       <Link href="/projects" style={{ display: "inline-block", marginBottom: 20, color: "#475569", textDecoration: "none", fontWeight: 700 }}>← {t("projects.back")}</Link>
