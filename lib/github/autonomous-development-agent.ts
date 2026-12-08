@@ -42,6 +42,78 @@ function resolveTargetBranch(
   return normalized || BRANCH;
 }
 
+type GitHubFileExistence =
+  | { status: "exists"; content: string }
+  | { status: "missing" }
+  | { status: "error"; code: string; reason: string };
+
+async function checkFileExists(
+  path: string,
+  accessToken?: string,
+  ref: string = BRANCH,
+): Promise<GitHubFileExistence> {
+  const result =
+    await readGitHubFile({
+      repo: REPOSITORY,
+      path,
+      ref,
+      accessToken,
+    });
+
+  if (result.success && result.data) {
+    return {
+      status: "exists",
+      content: result.data.content,
+    };
+  }
+
+  const rawError =
+    "error" in result
+      ? String(result.error || "")
+      : "";
+
+  const normalized =
+    rawError.toLowerCase();
+
+  const isConfirmedNotFound =
+    /(?:^|[^0-9])404(?:[^0-9]|$)/.test(
+      rawError,
+    ) ||
+    normalized.includes("not found") ||
+    normalized.includes("could not find") ||
+    normalized.includes("no such file");
+
+  const isAmbiguousFailure =
+    /(?:^|[^0-9])(?:401|403|429|500|502|503|504)(?:[^0-9]|$)/.test(
+      rawError,
+    ) ||
+    normalized.includes("unauthorized") ||
+    normalized.includes("forbidden") ||
+    normalized.includes("rate limit") ||
+    normalized.includes("ratelimit") ||
+    normalized.includes("permission") ||
+    normalized.includes("network") ||
+    normalized.includes("timeout") ||
+    normalized.includes("econn") ||
+    normalized.includes("socket") ||
+    normalized.includes("fetch failed");
+
+  if (
+    isAmbiguousFailure ||
+    !isConfirmedNotFound
+  ) {
+    return {
+      status: "error",
+      code: "AIOS_FILE_EXISTENCE_CHECK_FAILED",
+      reason:
+        rawError ||
+        "GitHub file existence check failed without a confirmed 404.",
+    };
+  }
+
+  return { status: "missing" };
+}
+
 const MAX_DISCOVERY_ENTRIES = 220;
 const MAX_TARGET_FILES = 6;
 
@@ -197,6 +269,140 @@ type PatchOperation = {
   search: string;
   replace: string;
 };
+
+type NewFileOperation = {
+  path: string;
+  operation: "create";
+  content: string;
+};
+
+type ResolvedTarget = {
+  path: string;
+  kind: "existing" | "new";
+};
+
+type NewFileDelimiters = {
+  begin: string;
+  end: string;
+};
+
+function createNewFileDelimiters(): NewFileDelimiters {
+  const token =
+    Math.random()
+      .toString(36)
+      .slice(2, 10)
+      .toUpperCase();
+
+  return {
+    begin: `AIOS_NEW_FILE_BEGIN_${token}`,
+    end: `AIOS_NEW_FILE_END_${token}`,
+  };
+}
+
+function buildNewFileSystemPrompt(
+  delimiters: NewFileDelimiters,
+) {
+  return [
+    "AIOS Autonomous Development New File Agent",
+    "",
+    "你只负责生成一个全新的完整仓库源文件。",
+    "该文件当前在目标分支上尚不存在。",
+    "",
+    "禁止返回 SEARCH/REPLACE patch。",
+    "禁止返回 diff。",
+    "禁止返回 Markdown code fence。",
+    "禁止返回解释。",
+    "禁止使用 TODO。",
+    "禁止使用 placeholder。",
+    "禁止使用省略号。",
+    "禁止生成被截断或不完整的源码。",
+    "",
+    "必须返回完整、可直接编译的源码。",
+    "必须逐字使用以下本次生成专属的定界符：",
+    "",
+    delimiters.begin,
+    "complete file source",
+    delimiters.end,
+    "",
+    "只允许一个文件，且必须与声明的目标路径一致。",
+    "保持现有 API、数据接口、类型和架构边界不变。",
+  ].join("\n");
+}
+
+function buildNewFilePrompt(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+  targetBranch: string,
+  delimiters: NewFileDelimiters,
+) {
+  return [
+    developmentPrompt,
+    "",
+    "AUTONOMOUS DEVELOPMENT NEW FILE REQUEST",
+    `Repository: ${REPOSITORY}`,
+    `Branch: ${targetBranch}`,
+    `Target: ${targetPath}`,
+    "",
+    "USER OBJECTIVE:",
+    objective,
+    "",
+    "The target file does not exist on the selected branch.",
+    "Generate the complete source file that satisfies the objective.",
+    "Do not generate SEARCH/REPLACE blocks.",
+    "Do not reference paths other than the declared target.",
+    "Return only the delimited complete source:",
+    "",
+    delimiters.begin,
+    "complete file source",
+    delimiters.end,
+  ].join("\n");
+}
+
+function parseNewFileBlocks(
+  content: string,
+  expectedPath: string,
+  delimiters: NewFileDelimiters,
+): string {
+  if (content.length > MAX_PATCH_CHARS) {
+    throw new Error(
+      "AIOS_NEW_FILE_RESPONSE_TOO_LARGE",
+    );
+  }
+
+  const escapeRegExp =
+    (value: string) =>
+      value.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&",
+      );
+
+  const pattern =
+    new RegExp(
+      `${escapeRegExp(delimiters.begin)}\\s*\\r?\\n([\\s\\S]*?)\\r?\\n${escapeRegExp(delimiters.end)}`,
+      "g",
+    );
+
+  const matches =
+    Array.from(content.matchAll(pattern));
+
+  if (matches.length !== 1) {
+    throw new Error(
+      `AIOS_NEW_FILE_FORMAT_INVALID: ${expectedPath}`,
+    );
+  }
+
+  const source =
+    matches[0][1] || "";
+
+  if (!source.trim()) {
+    throw new Error(
+      `AIOS_NEW_FILE_SOURCE_EMPTY: ${expectedPath}`,
+    );
+  }
+
+  return source;
+}
 
 async function runBrain(
   prompt: string,
@@ -1282,7 +1488,7 @@ function scanRegexLiteral(
 
 function containsLeakedPatchDelimiter(
   content: string,
-  delimiters: PatchDelimiters,
+  delimiters: PatchDelimiters | NewFileDelimiters,
 ) {
   const escapeRegExp =
     (value: string) =>
@@ -1291,8 +1497,18 @@ function containsLeakedPatchDelimiter(
         "\\$&",
       );
 
+  const markers =
+    "searchBegin" in delimiters
+      ? [
+          delimiters.searchBegin,
+          delimiters.searchEnd,
+          delimiters.replaceBegin,
+          delimiters.replaceEnd,
+        ]
+      : [delimiters.begin, delimiters.end];
+
   return new RegExp(
-    `(?:^|\\r?\\n)[ \\t]*(?:${escapeRegExp(delimiters.searchBegin)}|${escapeRegExp(delimiters.searchEnd)}|${escapeRegExp(delimiters.replaceBegin)}|${escapeRegExp(delimiters.replaceEnd)})[ \\t]*(?=\\r?\\n|$)`,
+    `(?:^|\\r?\\n)[ \\t]*(?:${markers.map(escapeRegExp).join("|")})[ \\t]*(?=\\r?\\n|$)`,
     "m",
   ).test(
     content,
@@ -1302,7 +1518,7 @@ function containsLeakedPatchDelimiter(
 function validateFinalSource(
   path: string,
   content: string,
-  delimiters: PatchDelimiters,
+  delimiters: PatchDelimiters | NewFileDelimiters,
 ) {
   const normalized =
     content.replace(
@@ -1554,6 +1770,97 @@ function validateFinalSource(
   }
 
   return normalized;
+}
+
+async function generateNewFile(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+  targetBranch: string = BRANCH,
+) {
+  let lastError =
+    "AIOS_NEW_FILE_SOURCE_EMPTY";
+
+  for (
+    let attempt = 1;
+    attempt <=
+    MAX_PATCH_ATTEMPTS;
+    attempt += 1
+  ) {
+    const delimiters =
+      createNewFileDelimiters();
+
+    const prompt =
+      [
+        buildNewFilePrompt(
+          objective,
+          targetPath,
+          developmentPrompt,
+          targetBranch,
+          delimiters,
+        ),
+        attempt > 1
+          ? [
+              "",
+              "PREVIOUS NEW FILE ATTEMPT ERROR:",
+              lastError,
+              "",
+              "IMPORTANT:",
+              "The previous new file source was rejected.",
+              "Fix the exact reported error.",
+              "Return only the delimited complete source.",
+            ].join("\n")
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+    const response =
+      await runBrain(
+        prompt,
+        buildNewFileSystemPrompt(
+          delimiters,
+        ),
+      );
+
+    if (!response.success) {
+      lastError =
+        response.error ||
+        "AIOS new file generation failed.";
+
+      continue;
+    }
+
+    try {
+      const source =
+        parseNewFileBlocks(
+          response.content,
+          targetPath,
+          delimiters,
+        );
+
+      const validated =
+        validateFinalSource(
+          targetPath,
+          source,
+          delimiters,
+        );
+
+      return {
+        content: validated,
+        delimiters,
+      };
+    } catch (error) {
+      lastError =
+        error instanceof Error
+          ? error.message
+          : "AIOS new file validation failed.";
+    }
+  }
+
+  throw new Error(
+    `AIOS_NEW_FILE_GENERATION_FAILED: Failed to generate a valid new file for "${targetPath}" after ${MAX_PATCH_ATTEMPTS} attempt(s). Last error: ${lastError}`,
+  );
 }
 
 async function generatePatch(
@@ -2181,6 +2488,9 @@ export async function executeAutonomousDevelopmentAgent(
       Record<string, string> =
       {};
 
+    const resolvedTargets: ResolvedTarget[] =
+      [];
+
     for (
       const targetPath of targetPaths
     ) {
@@ -2190,19 +2500,65 @@ export async function executeAutonomousDevelopmentAgent(
           phase:
             "READING",
           reason:
-            `Reading the complete current file: ${targetPath}`,
+            `Checking target existence on ${targetBranch}: ${targetPath}`,
         },
       );
 
-      const current =
-        await readFile(
+      const existence =
+        await checkFileExists(
           targetPath,
           input.accessToken,
           targetBranch,
         );
 
+      if (existence.status === "error") {
+        throw new Error(
+          `${existence.code}: ${targetPath}: ${existence.reason}`,
+        );
+      }
+
+      if (existence.status === "missing") {
+        resolvedTargets.push({
+          path: targetPath,
+          kind: "new",
+        });
+
+        updateAutonomousDevelopmentTask(
+          taskId,
+          {
+            phase:
+              "GENERATING",
+            reason:
+              `AIOS is generating a complete new file for ${targetPath}.`,
+          },
+        );
+
+        const newFile =
+          await generateNewFile(
+            objective,
+            targetPath,
+            developmentPrompt,
+            targetBranch,
+          );
+
+        originalContents[
+          targetPath
+        ] = "";
+
+        patchedContents[
+          targetPath
+        ] = newFile.content;
+
+        continue;
+      }
+
+      resolvedTargets.push({
+        path: targetPath,
+        kind: "existing",
+      });
+
       const currentContent =
-        current.content;
+        existence.content;
 
       if (
         !currentContent.trim()
@@ -2265,6 +2621,33 @@ export async function executeAutonomousDevelopmentAgent(
         finalContent;
     }
 
+    for (
+      const resolved of resolvedTargets
+    ) {
+      if (resolved.kind !== "new") {
+        continue;
+      }
+
+      const recheck =
+        await checkFileExists(
+          resolved.path,
+          input.accessToken,
+          targetBranch,
+        );
+
+      if (recheck.status === "error") {
+        throw new Error(
+          `AIOS_NEW_FILE_RECHECK_FAILED: ${resolved.path}: ${recheck.reason}`,
+        );
+      }
+
+      if (recheck.status === "exists") {
+        throw new Error(
+          `AIOS_NEW_FILE_CONFLICT: ${resolved.path} appeared on ${targetBranch} before write.`,
+        );
+      }
+    }
+
     await loadSafetyGateRepositoryContext(
       targetPaths,
       originalContents,
@@ -2311,10 +2694,24 @@ export async function executeAutonomousDevelopmentAgent(
       baseBranch: targetBranch,
       accessToken: input.accessToken,
       commitMessage: buildAutonomousCommitMessage(objective),
-      files: targetPaths.map((path) => ({
-        path,
-        content: patchedContents[path],
-      })),
+      files: targetPaths.map((path) => {
+        const resolved =
+          resolvedTargets.find(
+            (candidate) =>
+              candidate.path === path,
+          );
+
+        if (!resolved) {
+          throw new Error(
+            `AIOS_TARGET_RESOLUTION_MISSING: ${path}`,
+          );
+        }
+
+        return {
+          path,
+          content: patchedContents[path],
+        };
+      }),
     });
 
     if (!atomicResult.success || !atomicResult.snapshot) {
