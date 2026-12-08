@@ -316,6 +316,50 @@ export function extractExplicitRepositoryPaths(
   );
 }
 
+export function extractExplicitNewFilePaths(
+  objective: string,
+) {
+  const normalizedObjective =
+    objective
+      .replace(
+        /[`"'“”‘’]/g,
+        " ",
+      );
+
+  const pattern =
+    /\bCREATE\s+FILE\s*:\s*((?:app|components|docs|lib|scripts|tests|test|public|styles)\/[A-Za-z0-9_@+./-]+\.[A-Za-z0-9]+)/gi;
+
+  const matches: string[] = [];
+
+  let match:
+    | RegExpExecArray
+    | null = null;
+
+  while (
+    (match =
+      pattern.exec(
+        normalizedObjective,
+      )) !== null
+  ) {
+    const rawValue =
+      match[1] || "";
+
+    const normalizedValue =
+      rawValue.replace(
+        /[.,;:!?)}\]]+$/,
+        "",
+      );
+
+    if (normalizedValue) {
+      matches.push(
+        normalizedValue,
+      );
+    }
+  }
+
+  return uniquePaths(matches);
+}
+
 export function buildAutonomousDevelopmentPrompt(
   input: AutonomousDevelopmentPromptInput,
 ) {

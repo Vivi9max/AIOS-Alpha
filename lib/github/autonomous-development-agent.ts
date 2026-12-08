@@ -2205,6 +2205,8 @@ export async function executeAutonomousDevelopmentAgent(
           objective,
           targetPaths:
             explicitTargets,
+          newFilePaths:
+            explicitNewFilePaths,
           mode:
             hasExplicitTargets
               ? "EXPLICIT_TARGET_PATCH"
