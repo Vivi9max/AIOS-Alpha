@@ -2543,7 +2543,7 @@ export async function executeAutonomousDevelopmentAgent(
       commitMessage: buildAutonomousCommitMessage(objective),
       files: targetPaths.map((path) => ({
         path,
-        content: patchedContents[path],
+        content: patchedContents[path] ?? "",
       })),
     });
 
@@ -2752,7 +2752,7 @@ export async function executeAutonomousDevelopmentAgent(
         baseBranch: stagingBranch || BRANCH,
         accessToken: input.accessToken,
         commitMessage: buildAutonomousCommitMessage(objective, repairRounds),
-        files: [{ path: repairTarget, content: finalContent }],
+        files: [{ path: repairTarget, content: finalContent ?? "" }],
       });
 
       if (!repairAtomicResult.success || !repairAtomicResult.snapshot) {
