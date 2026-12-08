@@ -2634,7 +2634,7 @@ export async function executeAutonomousDevelopmentAgent(
         await readFile(
           repairTarget,
           input.accessToken,
-          stagingBranch || BRANCH,
+          BRANCH,
         );
 
       const repairContext = [
