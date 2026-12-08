@@ -2407,18 +2407,33 @@ export async function executeAutonomousDevelopmentAgent(
           accessToken: input.accessToken,
         });
 
-      if (
-        existing.success &&
-        existing.data &&
-        "content" in existing.data &&
-        typeof existing.data.content ===
-          "string" &&
-        existing.data.content.length >
-          0
-      ) {
-        throw new Error(
-          `AIOS_NEW_FILE_ALREADY_EXISTS: ${newFilePath}`,
-        );
+      if (existing.success) {
+        const existingContent =
+          existing.data &&
+          typeof existing.data ===
+            "object" &&
+          "content" in existing.data &&
+          typeof (
+            existing.data as {
+              content?: unknown;
+            }
+          ).content === "string"
+            ? (
+                existing.data as {
+                  content: string;
+                }
+              ).content
+            : null;
+
+        if (
+          typeof existingContent ===
+            "string" &&
+          existingContent.length > 0
+        ) {
+          throw new Error(
+            `AIOS_NEW_FILE_ALREADY_EXISTS: ${newFilePath}`,
+          );
+        }
       }
 
       updateAutonomousDevelopmentTask(
