@@ -642,7 +642,91 @@ const projectCopies: Record<Locale, Record<string, ProjectCopy>> = {
     },
   },
 
-  "zh-CN": {},
+  "zh-CN": {
+    "aios-alpha": {
+      name: "AIOS Alpha",
+      description:
+        "AIOS Alpha 运行中心、记忆、任务、规划器与统一工作空间。",
+      modules: [
+        {
+          name: "AIOS 工作空间",
+          description: "进入 AIOS 主工作空间",
+        },
+        {
+          name: "Planner Engine",
+          description: "将目标转换为可执行工作流",
+        },
+        {
+          name: "运行控制中心",
+          description: "查看系统、模型与模块状态",
+        },
+        {
+          name: "执行追踪",
+          description: "查看最近一次执行与能力调用",
+        },
+        {
+          name: "记忆",
+          description: "管理长期记忆与用户资料",
+        },
+        {
+          name: "任务",
+          description: "管理由计划生成的执行任务",
+        },
+      ],
+    },
+
+    "content-os": {
+      name: "Content OS",
+      description:
+        "内容调研、生产、发布与增长验证系统。",
+      modules: [
+        {
+          name: "内容生产工作空间",
+          description: "进入内容调研与生产工作流",
+        },
+        {
+          name: "内容任务",
+          description: "查看内容生产任务",
+        },
+      ],
+    },
+
+    "brain-engine": {
+      name: "Brain Engine",
+      description:
+        "目标理解、规划、能力路由与 Runtime 执行的核心。",
+      modules: [
+        {
+          name: "Planner Engine",
+          description: "理解目标并生成执行工作流",
+        },
+        {
+          name: "运行控制中心",
+          description: "查看 AIOS Runtime 实际状态",
+        },
+        {
+          name: "Runtime Console",
+          description: "直接向 Runtime 提交任务",
+        },
+        {
+          name: "执行追踪",
+          description: "查看最近一次能力调用记录",
+        },
+      ],
+    },
+
+    "film-studio": {
+      name: "Film Studio",
+      description:
+        "AI 多模态创意、分镜、素材与内容生产系统。",
+      modules: [
+        {
+          name: "创意生产工作空间",
+          description: "进入 AI 多模态创意生产工作流",
+        },
+      ],
+    },
+  },
 
   ja: {
     "aios-alpha": {
