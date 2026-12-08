@@ -2410,6 +2410,7 @@ export async function executeAutonomousDevelopmentAgent(
       if (
         existing.success &&
         existing.data &&
+        "content" in existing.data &&
         typeof existing.data.content ===
           "string" &&
         existing.data.content.length >
@@ -2633,6 +2634,7 @@ export async function executeAutonomousDevelopmentAgent(
       if (
         !readback.success ||
         !readback.data ||
+        !("content" in readback.data) ||
         typeof readback.data.content !==
           "string"
       ) {
@@ -2652,7 +2654,7 @@ export async function executeAutonomousDevelopmentAgent(
           );
 
       const actual =
-        readback.data.content.replace(
+        (readback.data.content as string).replace(
           /\r\n/g,
           "\n",
         );
@@ -2918,6 +2920,10 @@ export async function executeAutonomousDevelopmentAgent(
       verification?.status ===
       "PASS";
 
+    const latestCommitShaForResult:
+      string =
+      latestCommitSha;
+
     const verificationPassed =
       readbackVerified &&
       buildPassed;
@@ -2944,7 +2950,7 @@ export async function executeAutonomousDevelopmentAgent(
             : "BLOCKED",
         reason,
         commitSha:
-          latestCommitSha,
+          latestCommitShaForResult,
         changedPaths,
       },
     );
@@ -2956,7 +2962,7 @@ export async function executeAutonomousDevelopmentAgent(
         taskId,
         {
           commitSha:
-            latestCommitSha,
+            latestCommitShaForResult,
           readbackVerified,
           verificationPassed,
           reason,
