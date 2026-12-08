@@ -98,6 +98,47 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectAsset = {
+  assetId: string;
+  type: string;
+  status: string;
+  mimeType?: string;
+  url?: string;
+  createdAt?: number;
+  [key: string]: unknown;
+};
+
+type ProjectDetail = {
+  project: Project;
+  assets: ProjectAsset[];
+};
+
+type DetailState = {
+  status: "idle" | "loading" | "success" | "error";
+  detail?: ProjectDetail;
+  error?: string;
+};
+
+function groupAssets(
+  assets: ProjectAsset[],
+): Record<string, ProjectAsset[]> {
+  const groups: Record<string, ProjectAsset[]> = {};
+
+  for (const asset of assets) {
+    const key = `${asset.type || "unknown"} · ${
+      asset.status || "unknown"
+    }`;
+
+    if (!groups[key]) {
+      groups[key] = [];
+    }
+
+    groups[key].push(asset);
+  }
+
+  return groups;
+}
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -257,6 +298,9 @@ export default function ContentFactoryPage() {
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
 
+  const [details, setDetails] =
+    useState<Record<string, DetailState>>({});
+
   const refresh = useCallback(
     async () => {
       setLoading(true);
@@ -405,6 +449,7 @@ export default function ContentFactoryPage() {
           },
           body: JSON.stringify({
             operation: "plan",
+            projectId: project.id,
             prompt: promptParts.join("\n"),
             title: project.title,
             description:
@@ -509,6 +554,7 @@ export default function ContentFactoryPage() {
           },
           body: JSON.stringify({
             operation: "render",
+            projectId: project.id,
             paidConsent: true,
             prompt: promptParts.join("\n"),
             title: project.title,
@@ -562,6 +608,86 @@ export default function ContentFactoryPage() {
             err instanceof Error
               ? err.message
               : "成片生成失败",
+        },
+      }));
+    }
+  }
+
+  async function loadDetail(
+    project: Project,
+  ) {
+    setDetails((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch(
+        `/api/content-factory/projects/${encodeURIComponent(
+          project.id,
+        )}`,
+        {
+          cache: "no-store",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || "项目详情读取失败",
+        );
+      }
+
+      const assetsResponse = await fetch(
+        `/api/content-factory/projects/${encodeURIComponent(
+          project.id,
+        )}/assets`,
+        {
+          cache: "no-store",
+        },
+      );
+
+      const assetsData =
+        await assetsResponse.json();
+
+      if (
+        !assetsResponse.ok ||
+        !assetsData.success
+      ) {
+        throw new Error(
+          assetsData.error ||
+            "项目素材读取失败",
+        );
+      }
+
+      setDetails((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          detail: {
+            project:
+              (data.project as Project) ||
+              project,
+            assets: Array.isArray(
+              assetsData.assets,
+            )
+              ? (assetsData.assets as ProjectAsset[])
+              : [],
+          },
+        },
+      }));
+    } catch (err) {
+      setDetails((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "项目详情读取失败",
         },
       }));
     }
@@ -1214,6 +1340,25 @@ export default function ContentFactoryPage() {
                     >
                       <button
                         disabled={
+                          details[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void loadDetail(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {details[project.id]?.status ===
+                        "loading"
+                          ? "读取中…"
+                          : "查看详情"}
+                      </button>
+
+                      <button
+                        disabled={
                           plans[project.id]?.status ===
                           "loading"
                         }
@@ -1263,6 +1408,343 @@ export default function ContentFactoryPage() {
                       </button>
                     </div>
                   </div>
+
+                  {details[project.id]?.status ===
+                    "loading" && (
+                    <p
+                      role="status"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#f2f4f7",
+                        color: "#475467",
+                        fontSize: 13,
+                      }}
+                    >
+                      正在读取项目详情与素材库…
+                    </p>
+                  )}
+
+                  {details[project.id]?.status ===
+                    "error" && (
+                    <div
+                      role="alert"
+                      style={{
+                        marginTop: 14,
+                        padding: 12,
+                        borderRadius: 10,
+                        background: "#fff1f0",
+                        color: "#b42318",
+                        fontSize: 13,
+                      }}
+                    >
+                      <p
+                        style={{
+                          margin: "0 0 8px",
+                        }}
+                      >
+                        {details[project.id]?.error ||
+                          "项目详情读取失败"}
+                      </p>
+
+                      <button
+                        onClick={() =>
+                          void loadDetail(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "6px 10px",
+                        }}
+                      >
+                        重试
+                      </button>
+                    </div>
+                  )}
+
+                  {details[project.id]?.status ===
+                    "success" &&
+                    details[project.id]?.detail && (
+                    <div
+                      style={{
+                        marginTop: 14,
+                        borderTop:
+                          "1px solid #e4e7ec",
+                        paddingTop: 14,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          justifyContent:
+                            "space-between",
+                          alignItems: "center",
+                          gap: 8,
+                          marginBottom: 10,
+                        }}
+                      >
+                        <strong
+                          style={{
+                            fontSize: 14,
+                            color: "#182230",
+                          }}
+                        >
+                          项目详情与素材库
+                        </strong>
+
+                        <button
+                          onClick={() =>
+                            void loadDetail(project)
+                          }
+                          style={{
+                            ...buttonStyle("secondary"),
+                            padding: "6px 10px",
+                          }}
+                        >
+                          刷新详情
+                        </button>
+                      </div>
+
+                      <dl
+                        style={{
+                          margin: "0 0 12px",
+                          display: "grid",
+                          gridTemplateColumns:
+                            "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
+                          gap: 8,
+                          fontSize: 13,
+                          color: "#475467",
+                        }}
+                      >
+                        <div>
+                          <dt
+                            style={{
+                              fontWeight: 650,
+                              color: "#344054",
+                            }}
+                          >
+                            项目 ID
+                          </dt>
+                          <dd
+                            style={{
+                              margin: 0,
+                              wordBreak: "break-all",
+                            }}
+                          >
+                            {
+                              details[project.id]
+                                ?.detail?.project.id
+                            }
+                          </dd>
+                        </div>
+
+                        <div>
+                          <dt
+                            style={{
+                              fontWeight: 650,
+                              color: "#344054",
+                            }}
+                          >
+                            状态
+                          </dt>
+                          <dd style={{ margin: 0 }}>
+                            {details[project.id]
+                              ?.detail?.project
+                              .status === "submitted"
+                              ? "已提交"
+                              : "草稿"}
+                          </dd>
+                        </div>
+
+                        <div>
+                          <dt
+                            style={{
+                              fontWeight: 650,
+                              color: "#344054",
+                            }}
+                          >
+                            制作规划
+                          </dt>
+                          <dd style={{ margin: 0 }}>
+                            {plans[project.id]?.status ===
+                            "success"
+                              ? "已生成"
+                              : plans[project.id]
+                                    ?.status ===
+                                  "loading"
+                                ? "生成中"
+                                : plans[project.id]
+                                      ?.status ===
+                                    "error"
+                                  ? "生成失败"
+                                  : "未生成"}
+                          </dd>
+                        </div>
+
+                        <div>
+                          <dt
+                            style={{
+                              fontWeight: 650,
+                              color: "#344054",
+                            }}
+                          >
+                            素材数量
+                          </dt>
+                          <dd style={{ margin: 0 }}>
+                            {details[project.id]
+                              ?.detail?.assets
+                              .length || 0}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {(() => {
+                        const assets =
+                          details[project.id]
+                            ?.detail?.assets || [];
+
+                        if (assets.length === 0) {
+                          return (
+                            <div
+                              style={{
+                                border:
+                                  "1px dashed #cbd5e1",
+                                borderRadius: 12,
+                                padding: 16,
+                                color: "#667085",
+                                fontSize: 13,
+                                textAlign: "center",
+                              }}
+                            >
+                              该项目暂无已保存的媒体素材。
+                            </div>
+                          );
+                        }
+
+                        const groups =
+                          groupAssets(assets);
+
+                        return (
+                          <div
+                            style={{
+                              display: "grid",
+                              gap: 12,
+                            }}
+                          >
+                            {Object.entries(groups).map(
+                              ([groupKey, groupAssets]) => (
+                                <div
+                                  key={`${project.id}-${groupKey}`}
+                                >
+                                  <p
+                                    style={{
+                                      margin:
+                                        "0 0 8px",
+                                      fontSize: 13,
+                                      fontWeight: 650,
+                                      color: "#344054",
+                                    }}
+                                  >
+                                    {groupKey}
+                                  </p>
+
+                                  <div
+                                    style={{
+                                      display: "grid",
+                                      gap: 8,
+                                    }}
+                                  >
+                                    {groupAssets.map(
+                                      (asset) => (
+                                        <div
+                                          key={
+                                            asset.assetId
+                                          }
+                                          style={{
+                                            border:
+                                              "1px solid #e4e7ec",
+                                            borderRadius: 10,
+                                            padding: 10,
+                                            background:
+                                              "#fafbfc",
+                                            fontSize: 12,
+                                            color:
+                                              "#475467",
+                                          }}
+                                        >
+                                          <div
+                                            style={{
+                                              display:
+                                                "flex",
+                                              flexWrap:
+                                                "wrap",
+                                              justifyContent:
+                                                "space-between",
+                                              gap: 8,
+                                              marginBottom: 6,
+                                            }}
+                                          >
+                                            <span
+                                              style={{
+                                                fontWeight: 650,
+                                                color:
+                                                  "#182230",
+                                                wordBreak:
+                                                  "break-all",
+                                              }}
+                                            >
+                                              {
+                                                asset.assetId
+                                              }
+                                            </span>
+
+                                            {asset.mimeType && (
+                                              <span>
+                                                {
+                                                  asset.mimeType
+                                                }
+                                              </span>
+                                            )}
+                                          </div>
+
+                                          {asset.url && (
+                                            <a
+                                              href={
+                                                asset.url
+                                              }
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              style={{
+                                                display:
+                                                  "inline-block",
+                                                padding:
+                                                  "5px 9px",
+                                                borderRadius: 8,
+                                                background:
+                                                  "#f2f4f7",
+                                                color:
+                                                  "#344054",
+                                                fontWeight: 650,
+                                                textDecoration:
+                                                  "none",
+                                              }}
+                                            >
+                                              打开素材
+                                            </a>
+                                          )}
+                                        </div>
+                                      ),
+                                    )}
+                                  </div>
+                                </div>
+                              ),
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
 
                   {plans[project.id]?.status ===
                     "loading" && (
@@ -1655,6 +2137,9 @@ export default function ContentFactoryPage() {
             lineHeight: 1.6,
           }}
         >
+          C172.2.1.3 · Project Detail & Media Library.
+          项目详情与素材库仅展示当前浏览器匿名会话所属项目；
+          素材列表按类型与状态分组，仅返回可播放 / 下载的安全链接。
           C172.2.1 · Secure One-Click Video Production.
           一键生成成片需要你明确确认后才会调用付费媒体供应商；
           实际费用由供应商决定，AIOS 不提供价格估算。
