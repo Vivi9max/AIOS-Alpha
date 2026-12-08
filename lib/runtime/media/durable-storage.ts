@@ -8,6 +8,7 @@ import { storage } from "@/lib/server-storage";
 const SESSION_COOKIE = "aios-media-session";
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 const ASSET_KEY_PREFIX = "aios:media:asset:";
+const PROJECT_INDEX_KEY_PREFIX = "aios:media:project-index:";
 const MAX_ASSET_BYTES = 250 * 1024 * 1024;
 
 interface MediaSession {
@@ -730,6 +731,50 @@ function normalizeOwnerId(ownerUserId: string): string {
   return owner;
 }
 
+function normalizeProjectId(projectId: string): string {
+  const normalized = projectId
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "_")
+    .slice(0, 100);
+  if (!normalized) {
+    throw new Error("A valid project identity is required.");
+  }
+  return normalized;
+}
+
+function projectIndexKey(ownerUserId: string, projectId: string): string {
+  return `${PROJECT_INDEX_KEY_PREFIX}${ownerUserId}:${projectId}`;
+}
+
+async function addAssetToProjectIndex(
+  ownerUserId: string,
+  projectId: string,
+  assetId: string,
+): Promise<void> {
+  const key = projectIndexKey(ownerUserId, projectId);
+  const existing = await storage.get<string[]>(key);
+  const ids = Array.isArray(existing) ? existing : [];
+  if (ids.includes(assetId)) return;
+  await storage.set(key, [...ids, assetId]);
+}
+
+async function removeAssetFromProjectIndex(
+  ownerUserId: string,
+  projectId: string,
+  assetId: string,
+): Promise<void> {
+  const key = projectIndexKey(ownerUserId, projectId);
+  const existing = await storage.get<string[]>(key);
+  if (!Array.isArray(existing)) return;
+  const next = existing.filter((id) => id !== assetId);
+  if (next.length === existing.length) return;
+  if (next.length === 0) {
+    await storage.delete(key);
+    return;
+  }
+  await storage.set(key, next);
+}
+
 export async function persistMediaAsset(input: {
   ownerUserId: string;
   localPath: string;
@@ -818,11 +863,17 @@ export async function persistMediaAsset(input: {
 
     try {
       await storage.set(metadataKey(assetId), record);
+      await addAssetToProjectIndex(ownerUserId, projectId, assetId);
     } catch (error) {
       try {
         await deleteDurableMediaObject(objectKey);
       } catch {
         // Best-effort cleanup if metadata commit fails.
+      }
+      try {
+        await removeAssetFromProjectIndex(ownerUserId, projectId, assetId);
+      } catch {
+        // Best-effort cleanup if project index commit fails.
       }
       throw error;
     }
@@ -842,7 +893,7 @@ export async function persistMediaAsset(input: {
   }
 }
 
-async function getOwnedAsset(
+export async function getOwnedAsset(
   ownerUserId: string,
   assetId: string,
 ): Promise<DurableMediaAssetRecord | null> {
@@ -937,6 +988,11 @@ export async function deleteMediaAsset(input: {
   try {
     await deleteDurableMediaObject(record.objectKey);
     await storage.delete(metadataKey(input.assetId));
+    await removeAssetFromProjectIndex(
+      record.ownerUserId,
+      record.projectId,
+      record.id,
+    );
 
     return { success: true };
   } catch (error) {
@@ -949,4 +1005,99 @@ export async function deleteMediaAsset(input: {
           : "Unable to delete media asset.",
     };
   }
+}
+
+export interface SafeMediaAssetMetadata {
+  id: string;
+  type: string;
+  mimeType: string;
+  sizeBytes: number;
+  sceneId?: string;
+  projectId: string;
+  createdAt: number;
+  url: string;
+}
+
+export async function listProjectMediaAssets(input: {
+  ownerUserId: string;
+  projectId: string;
+}): Promise<{
+  success: boolean;
+  assets: SafeMediaAssetMetadata[];
+  code?: string;
+  error?: string;
+}> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) {
+    return {
+      success: false,
+      assets: [],
+      code: "MEDIA_PROJECT_FORBIDDEN",
+      error: "A valid owner identity is required.",
+    };
+  }
+
+  let projectId: string;
+  try {
+    projectId = normalizeProjectId(input.projectId);
+  } catch {
+    return {
+      success: false,
+      assets: [],
+      code: "MEDIA_PROJECT_INVALID",
+      error: "A valid project identity is required.",
+    };
+  }
+
+  const key = projectIndexKey(owner, projectId);
+  const indexed = await storage.get<string[]>(key);
+  const assetIds = Array.isArray(indexed) ? indexed : [];
+
+  const assets: SafeMediaAssetMetadata[] = [];
+  const staleIds: string[] = [];
+
+  for (const assetId of assetIds) {
+    const record = await getOwnedAsset(owner, assetId);
+    if (
+      !record ||
+      record.projectId !== projectId ||
+      record.ownerUserId !== owner
+    ) {
+      staleIds.push(assetId);
+      continue;
+    }
+
+    assets.push({
+      id: record.id,
+      type: record.type,
+      mimeType: record.mimeType,
+      sizeBytes: record.sizeBytes,
+      ...(record.sceneId ? { sceneId: record.sceneId } : {}),
+      projectId: record.projectId,
+      createdAt: record.createdAt,
+      url: `/api/media/assets/${record.id}`,
+    });
+  }
+
+  if (staleIds.length > 0) {
+    try {
+      const remaining = assetIds.filter(
+        (id) => !staleIds.includes(id),
+      );
+      if (remaining.length === 0) {
+        await storage.delete(key);
+      } else {
+        await storage.set(key, remaining);
+      }
+    } catch {
+      // Best-effort index cleanup; listing still succeeded.
+    }
+  }
+
+  assets.sort((a, b) => b.createdAt - a.createdAt);
+
+  return {
+    success: true,
+    assets,
+  };
 }
