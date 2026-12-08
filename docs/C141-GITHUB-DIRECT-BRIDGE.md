@@ -89,3 +89,7 @@ For updating an existing file, include its current blob SHA as `sha`.
 - Do not commit it to Git.
 - Do not expose it in API responses.
 - Write operations are protected by the AIOS bridge secret.
+
+C173 E2E Branch Routing Verification
+
+This change verifies that Autonomous Development commits to the explicitly selected target branch.
