@@ -74,6 +74,14 @@ import {
   deleteMediaAsset,
 } from "@/lib/runtime/media/durable-storage";
 
+import {
+  readContentFactorySession,
+} from "@/lib/content-factory/auth";
+
+import {
+  listOwnerProjects,
+} from "@/lib/content-factory/store";
+
 interface ResolvedMediaPrincipal {
   principal: string;
   cookieValue?: string;
@@ -163,6 +171,8 @@ interface MediaRequestBody {
   model?: unknown;
 
   paidConsent?: unknown;
+
+  projectId?: unknown;
 }
 
 function jsonResponse(
@@ -460,6 +470,45 @@ function asString(
     normalized ||
     undefined
   );
+}
+
+async function resolveVerifiedContentFactoryProject(
+  request: NextRequest,
+  projectIdValue: unknown,
+): Promise<{
+  ownerId: string;
+  projectId: string;
+} | null> {
+  const projectId = asString(projectIdValue);
+
+  if (!projectId) {
+    return null;
+  }
+
+  const session =
+    readContentFactorySession(request);
+
+  if (!session) {
+    return null;
+  }
+
+  const projects =
+    await listOwnerProjects(session.ownerId);
+
+  const project =
+    projects.find((item) => item.id === projectId);
+
+  if (
+    !project ||
+    project.ownerId !== session.ownerId
+  ) {
+    return null;
+  }
+
+  return {
+    ownerId: session.ownerId,
+    projectId: project.id,
+  };
 }
 
 function asPositiveNumber(
@@ -1237,6 +1286,9 @@ async function executeDirectVideoCreate(
 
     job,
 
+    projectId:
+      asString(body.projectId),
+
     requestedDurationSeconds:
       mediaOptions.durationSeconds,
 
@@ -1338,6 +1390,9 @@ async function executeDirectVideoStatus(
     providerProgress:
       generation.providerProgress,
 
+    projectId:
+      asString(body.projectId),
+
     route:
       generation.route,
 
@@ -1349,7 +1404,11 @@ async function executeDirectVideoStatus(
       "completed"
         ? `/api/media?videoId=${encodeURIComponent(
             videoId,
-          )}&content=1&provider=google`
+          )}&content=1&provider=google${
+            asString(body.projectId)
+              ? `&projectId=${encodeURIComponent(asString(body.projectId) as string)}`
+              : ""
+          }`
         : undefined,
   };
 }
@@ -1591,7 +1650,7 @@ async function executeComposerPipeline(
       await persistMediaAssets(
         mediaPrincipal,
         generation.assets,
-        initialProject.project.id,
+        asString(body.projectId) || initialProject.project.id,
       );
 
     if (!partialPersistence.success) {
@@ -1738,7 +1797,7 @@ async function executeComposerPipeline(
     await persistMediaAssets(
       mediaPrincipal,
       generation.assets,
-      initialProject.project.id,
+      asString(body.projectId) || initialProject.project.id,
     );
 
   if (!generationPersistence.success) {
@@ -1831,7 +1890,7 @@ async function executeComposerPipeline(
     const outputPersistence = await persistMediaAssets(
       mediaPrincipal,
       [render.result.outputAsset],
-      initialProject.project.id,
+      asString(body.projectId) || initialProject.project.id,
     );
 
     if (!outputPersistence.success) {
@@ -1946,10 +2005,13 @@ export async function GET(
     );
 
   if (assetId) {
-    const mediaSession =
+    const contentFactorySession =
+      readContentFactorySession(request);
+
+    const legacyMediaSession =
       await requireMediaPrincipal(request);
 
-    if (!mediaSession) {
+    if (!contentFactorySession && !legacyMediaSession) {
       return jsonResponse(
         {
           success: false,
@@ -1960,20 +2022,35 @@ export async function GET(
       );
     }
 
-    const asset =
-      await retrieveMediaAsset({
-        ownerUserId: mediaSession.principal,
+    let asset:
+      Awaited<ReturnType<typeof retrieveMediaAsset>> | null = null;
+
+    if (contentFactorySession) {
+      asset = await retrieveMediaAsset({
+        ownerUserId: contentFactorySession.ownerId,
         assetId,
       });
+    }
 
-    if (!asset.success || !asset.body) {
+    // Preserve access to assets created before owner unification.
+    if (
+      (!asset || !asset.success || !asset.body) &&
+      legacyMediaSession
+    ) {
+      asset = await retrieveMediaAsset({
+        ownerUserId: legacyMediaSession.principal,
+        assetId,
+      });
+    }
+
+    if (!asset || !asset.success || !asset.body) {
       return jsonResponse(
         {
           success: false,
-          code: asset.code || "MEDIA_ASSET_NOT_FOUND",
-          content: asset.error || "Media asset could not be retrieved.",
+          code: asset?.code || "MEDIA_ASSET_NOT_FOUND",
+          content: asset?.error || "Media asset could not be retrieved.",
         },
-        asset.code === "MEDIA_ASSET_NOT_FOUND" ? 404 : 502,
+        asset?.code === "MEDIA_ASSET_NOT_FOUND" || !asset ? 404 : 502,
       );
     }
 
@@ -2007,17 +2084,52 @@ export async function GET(
       "provider",
     ) || "google";
 
+  const contentFactorySession =
+    videoId
+      ? readContentFactorySession(request)
+      : null;
+
   const videoMediaSession =
     videoId
       ? await requireMediaPrincipal(request)
       : null;
 
-  if (videoId && !videoMediaSession) {
+  const requestedVideoProjectId =
+    request.nextUrl.searchParams.get("projectId");
+
+  let verifiedVideoProject:
+    | { ownerId: string; projectId: string }
+    | null = null;
+
+  if (videoId && requestedVideoProjectId) {
+    verifiedVideoProject =
+      await resolveVerifiedContentFactoryProject(
+        request,
+        requestedVideoProjectId,
+      );
+
+    if (!verifiedVideoProject) {
+      return jsonResponse(
+        {
+          success: false,
+          code: "CONTENT_FACTORY_PROJECT_FORBIDDEN",
+          content: "The requested Content Factory project does not belong to this session.",
+        },
+        403,
+      );
+    }
+  }
+
+  if (
+    videoId &&
+    !contentFactorySession &&
+    !videoMediaSession
+  ) {
     return jsonResponse(
       {
         success: false,
         code: "MEDIA_SESSION_UNAUTHORIZED",
-        content: "A valid signed media session is required.",
+        content: "A valid signed media or Content Factory session is required.",
       },
       401,
     );
@@ -2090,10 +2202,14 @@ export async function GET(
 
           const persisted =
             await persistMediaAsset({
-              ownerUserId: videoMediaSession!.principal,
+              ownerUserId:
+                contentFactorySession?.ownerId ||
+                videoMediaSession!.principal,
               localPath: temporaryPath,
               type: "video",
-              projectId: `google-${videoId}`,
+              projectId:
+                verifiedVideoProject?.projectId ||
+                `google-${videoId}`,
             });
 
           if (
@@ -2114,14 +2230,18 @@ export async function GET(
 
           const stored =
             await retrieveMediaAsset({
-              ownerUserId: videoMediaSession!.principal,
+              ownerUserId:
+                contentFactorySession?.ownerId ||
+                videoMediaSession!.principal,
               assetId: persisted.assetId,
             });
 
           if (!stored.success || !stored.body) {
             try {
               await deleteMediaAsset({
-                ownerUserId: videoMediaSession!.principal,
+                ownerUserId:
+                  contentFactorySession?.ownerId ||
+                  videoMediaSession!.principal,
                 assetId: persisted.assetId,
               });
             } catch {
@@ -2264,7 +2384,11 @@ export async function GET(
                 "completed"
                   ? `/api/media?videoId=${encodeURIComponent(
                       videoId,
-                    )}&content=1&provider=google`
+                    )}&content=1&provider=google${
+                      requestedVideoProjectId
+                        ? `&projectId=${encodeURIComponent(requestedVideoProjectId)}`
+                        : ""
+                    }`
                   : undefined,
 
               identity: {
@@ -2648,6 +2772,61 @@ export async function POST(
     const mediaSession =
       await resolveMediaPrincipal(request);
 
+    const contentFactorySession =
+      readContentFactorySession(request);
+
+    let verifiedContentFactoryProject:
+      | { ownerId: string; projectId: string }
+      | null = null;
+
+    if (
+      body.projectId !== undefined &&
+      body.projectId !== null &&
+      body.projectId !== ""
+    ) {
+      if (
+        typeof body.projectId !== "string" ||
+        !body.projectId.trim()
+      ) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "CONTENT_FACTORY_PROJECT_INVALID",
+              content: "A valid Content Factory project ID is required.",
+            },
+            400,
+          ),
+          identity.userId,
+        );
+      }
+
+      verifiedContentFactoryProject =
+        await resolveVerifiedContentFactoryProject(
+          request,
+          body.projectId,
+        );
+
+      if (!verifiedContentFactoryProject) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "CONTENT_FACTORY_PROJECT_FORBIDDEN",
+              content: "The requested Content Factory project does not belong to this session.",
+            },
+            403,
+          ),
+          identity.userId,
+        );
+      }
+    }
+
+    const mediaOwnerId =
+      verifiedContentFactoryProject?.ownerId ||
+      contentFactorySession?.ownerId ||
+      mediaSession.principal;
+
     if (
       isPaidMediaOperation(operation) &&
       body.paidConsent !== true
@@ -2709,7 +2888,7 @@ export async function POST(
         () =>
           executeMediaRequest(
             body,
-            mediaSession.principal,
+            mediaOwnerId,
             identity.userId,
             locale,
           ),
@@ -2724,6 +2903,8 @@ export async function POST(
         "MEDIA_RESOLUTION_INVALID",
         "MEDIA_PROVIDER_NOT_CONFIGURED",
         "MEDIA_PROVIDER_ROUTE_NOT_ASYNC",
+        "CONTENT_FACTORY_PROJECT_INVALID",
+        "CONTENT_FACTORY_PROJECT_FORBIDDEN",
       ]);
 
     const status =
