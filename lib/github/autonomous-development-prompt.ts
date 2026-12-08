@@ -12,6 +12,26 @@ export type AutonomousDevelopmentPromptInput = {
   objective: string;
   targetPaths: string[];
   mode: AutonomousDevelopmentPromptMode;
+  /*
+   * C174: New-file creation support.
+   *
+   * existingTargetPaths are files that already exist on the selected
+   * target branch and MUST be modified through SEARCH/REPLACE patches.
+   *
+   * newTargetPaths are files that were confirmed absent on the selected
+   * target branch and MUST be created with complete generated source.
+   *
+   * When omitted, AIOS preserves the legacy behavior: all targetPaths
+   * are treated as existing-file SEARCH/REPLACE targets.
+   */
+  existingTargetPaths?: string[];
+  newTargetPaths?: string[];
+  /*
+   * The actual selected target branch. When provided, the prompt must
+   * instruct the model to operate strictly on this branch and never
+   * silently fall back to main.
+   */
+  targetBranch?: string;
 };
 
 const MAX_TARGET_PATHS = 6;
@@ -282,6 +302,57 @@ export function extractExplicitRepositoryPaths(
   );
 }
 
+function buildNewFileSourceRules() {
+  return [
+    "NEW FILE CREATION CONTRACT (C174)",
+    "",
+    "AIOS must distinguish existing-file modifications from new-file creation.",
+    "Existing files MUST continue to use SEARCH/REPLACE patch operations.",
+    "New files MUST accept complete generated source, without requiring SEARCH/REPLACE blocks.",
+    "Tasks may contain both new files and existing-file modifications in the same execution.",
+    "Only create explicitly declared target paths. Never allow the model to introduce arbitrary paths.",
+    "For each new file, the model must return one AIOS_NEW_FILE_BEGIN / AIOS_NEW_FILE_END block containing the complete file source.",
+    "The new-file block must contain the full source from the first line to the last line, with no omissions, no placeholders, no TODOs, and no ellipses.",
+    "Do not use SEARCH/REPLACE for new files.",
+    "Do not use AIOS_NEW_FILE blocks for existing files.",
+    "If a target path is declared as a new file but the model believes it already exists, the model must stop and report a conflict instead of overwriting it.",
+    "Every declared new-file path must be rechecked for absence on the selected target branch immediately before writing.",
+    "Validation of generated new-file source must reject empty content, truncated content, placeholder content, and clearly incomplete content.",
+  ].join("\n");
+}
+
+function buildBranchControlRules(
+  targetBranch?: string,
+) {
+  const branchLine = targetBranch
+    ? `The selected target branch is: ${targetBranch}.`
+    : "The selected target branch is provided by the AIOS runtime.";
+
+  return [
+    "BRANCH CONTROL CONTRACT (C173 + C174)",
+    "",
+    branchLine,
+    "Use the actual selected target branch consistently for discovery, reads, existence checks, prompt context, writes, and verification.",
+    "Never silently fall back to main.",
+    "Never reuse stale branches from earlier failed tasks.",
+    "Do not merge into main during this execution.",
+  ].join("\n");
+}
+
+function buildNewFileErrorCodes() {
+  return [
+    "ERROR CODES",
+    "",
+    "AIOS must surface clear error codes for new-file and branch failures:",
+    "- BRANCH_RESOLUTION_FAILED: the selected target branch could not be resolved.",
+    "- SOURCE_GENERATION_FAILED: generated source was empty, truncated, placeholder, or incomplete.",
+    "- FILE_CONFLICT: a declared new-file path already exists on the selected target branch.",
+    "- WRITE_FAILED: the atomic Git Blob/Tree/Commit write did not succeed.",
+    "- READBACK_FAILED: post-commit GitHub readback did not match the committed source.",
+    "- BRANCH_HEAD_MISMATCH: the branch head SHA did not match the commit SHA after write.",
+  ].join("\n");
+}
+
 export function buildAutonomousDevelopmentPrompt(
   input: AutonomousDevelopmentPromptInput,
 ) {
@@ -295,10 +366,58 @@ export function buildAutonomousDevelopmentPrompt(
       input.targetPaths,
     );
 
+  /*
+   * C174: Split declared targets into existing-file modification
+   * targets and new-file creation targets. When the caller does not
+   * provide an explicit split, preserve the legacy behavior and treat
+   * every declared target as an existing-file SEARCH/REPLACE target.
+   */
+  const declaredExistingPaths =
+    input.existingTargetPaths !==
+    undefined
+      ? uniquePaths(
+          input.existingTargetPaths,
+        )
+      : undefined;
+
+  const declaredNewPaths =
+    input.newTargetPaths !==
+    undefined
+      ? uniquePaths(
+          input.newTargetPaths,
+        )
+      : undefined;
+
+  const hasExplicitSplit =
+    declaredExistingPaths !==
+      undefined ||
+    declaredNewPaths !==
+      undefined;
+
+  const existingTargetPaths =
+    hasExplicitSplit
+      ? declaredExistingPaths ?? []
+      : targetPaths;
+
+  const newTargetPaths =
+    hasExplicitSplit
+      ? declaredNewPaths ?? []
+      : [];
+
   const targetText =
     targetPaths.length > 0
       ? targetPaths.join(", ")
       : "AIOS must determine the smallest valid target files from the real repository.";
+
+  const existingTargetText =
+    existingTargetPaths.length > 0
+      ? existingTargetPaths.join(", ")
+      : "None. No existing-file SEARCH/REPLACE modifications are required.";
+
+  const newTargetText =
+    newTargetPaths.length > 0
+      ? newTargetPaths.join(", ")
+      : "None. No new files are to be created.";
 
   const targetResolutionRules =
     buildTargetResolutionRules(
@@ -322,6 +441,20 @@ export function buildAutonomousDevelopmentPrompt(
     "",
     "TARGET PATHS",
     targetText,
+    "",
+    "EXISTING-FILE MODIFICATION TARGETS (SEARCH/REPLACE)",
+    existingTargetText,
+    "",
+    "NEW-FILE CREATION TARGETS (COMPLETE SOURCE)",
+    newTargetText,
+    "",
+    buildBranchControlRules(
+      input.targetBranch,
+    ),
+    "",
+    buildNewFileSourceRules(),
+    "",
+    buildNewFileErrorCodes(),
     "",
     "INTENT INTERPRETATION",
     buildIntentRules(),
@@ -358,21 +491,31 @@ export function buildAutonomousDevelopmentPrompt(
     "19. Stop and block instead of inventing files, APIs, credentials, permissions, or unsupported capabilities.",
     "",
     "PATCH CONTRACT",
-    "The code-generation stage must return only AIOS_PATCH_BEGIN / AIOS_PATCH_END blocks.",
-    "Do not return a complete file.",
+    "For existing-file modifications, the code-generation stage must return only AIOS_PATCH_BEGIN / AIOS_PATCH_END blocks.",
+    "For new-file creation, the code-generation stage must return only AIOS_NEW_FILE_BEGIN / AIOS_NEW_FILE_END blocks containing complete generated source.",
+    "Do not return a complete file for an existing-file modification.",
     "Do not return a Markdown diff.",
     "Do not return placeholders, TODOs, ellipses, or omitted sections.",
     "SEARCH must be copied exactly from the current real source.",
     "SEARCH must occur exactly once.",
     "REPLACE must be complete, syntactically valid source for the replaced region.",
+    "New-file source must be complete, syntactically valid, and free of placeholders, TODOs, ellipses, or omitted sections.",
+    "New-file source must not be wrapped in SEARCH/REPLACE blocks.",
     "",
     "SAFETY CONTRACT",
-    "All GitHub writes remain inside the Founder-authorized repository and main branch.",
+    "All GitHub writes remain inside the Founder-authorized repository and the selected target branch.",
+    "The selected target branch must never be silently replaced by main.",
     "The final source must pass the existing Autonomous Development Safety Gate.",
     "No autonomous execution may bypass the existing read, write, readback, or verification boundaries.",
+    "New-file creation must reuse the existing atomic Git Blob/Tree/Commit executor.",
+    "New-file creation must set original content to an empty string and patched content to the complete generated source.",
+    "Existing files must not be overwritten by the new-file creation flow.",
+    "Non-404 GitHub errors must never be treated as missing files.",
     "",
     "VERIFICATION CONTRACT",
-    "Real GitHub source -> intent interpretation -> repository inspection -> target planning -> minimal patch -> source validation -> safety gate -> AIOS GitHub write -> GitHub readback -> Vercel production verification -> repair if necessary -> completion.",
+    "Real GitHub source -> intent interpretation -> repository inspection -> target planning -> existing-file SEARCH/REPLACE patches and/or new-file complete source -> source validation -> safety gate -> AIOS GitHub write on the selected target branch -> GitHub readback -> Vercel production verification -> repair if necessary -> completion.",
+    "Post-commit GitHub readback must match the committed source.",
+    "Branch head SHA must match the commit SHA after write.",
     "",
     "COMPLETION CONTRACT",
     "Do not declare success because code generation succeeded.",
