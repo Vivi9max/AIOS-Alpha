@@ -115,8 +115,19 @@ function extractRepositoryPathMatches(
    * The updated expression supports versioned and multi-dot
    * filenames while retaining the final file extension check.
    */
+  /*
+   * C174 FIX:
+   * Allow Next.js dynamic route segments containing square
+   * brackets (for example app/projects/[id]/page.tsx) and other
+   * safe bracketed route segments while preserving the existing
+   * path normalization and security validation downstream.
+   *
+   * Ordinary source paths continue to match exactly as before.
+   * Unsafe paths and path traversal are still rejected by the
+   * existing normalization and safety validation layers.
+   */
   const pattern =
-    /\b(?:app|components|docs|lib|scripts|tests|test|public|styles)\/[A-Za-z0-9_@+./-]+\.[A-Za-z0-9]+\b/g;
+    /\b(?:app|components|docs|lib|scripts|tests|test|public|styles)\/[A-Za-z0-9_@+./[\]-]+\.[A-Za-z0-9]+\b/g;
 
   const matches: string[] = [];
 

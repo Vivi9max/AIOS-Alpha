@@ -189,6 +189,221 @@ type PatchOperation = {
   replace: string;
 };
 
+type CreateFileGeneration = {
+  path: string;
+  content: string;
+  delimiters: PatchDelimiters;
+};
+
+function buildCreateFilePrompt(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+) {
+  return [
+    developmentPrompt,
+    "",
+    "AUTONOMOUS DEVELOPMENT CREATE FILE REQUEST",
+    `Repository: ${REPOSITORY}`,
+    `Branch: ${BRANCH}`,
+    `Target: ${targetPath}`,
+    "",
+    "USER OBJECTIVE:",
+    objective,
+    "",
+    "The target file does not exist in the repository yet.",
+    "Generate the complete final source for this new file.",
+    "Do not return SEARCH/REPLACE patches.",
+    "Do not return AIOS_PATCH_BEGIN or AIOS_PATCH_END blocks.",
+    "Do not return Markdown code fences.",
+    "Do not return explanations.",
+    "Do not use TODO, placeholder, or ellipsis.",
+    "Return only the exact file content between the response delimiters below.",
+    "",
+    "RESPONSE FORMAT:",
+    "AIOS_FILE_BEGIN",
+    "<complete file source>",
+    "AIOS_FILE_END",
+    "",
+    "The file source must be complete, syntactically valid, and directly writable.",
+    "Preserve the existing project architecture, imports, types, and conventions.",
+  ].join("\n");
+}
+
+function buildCreateFileSystemPrompt() {
+  return [
+    "AIOS Autonomous Development File Creation Agent",
+    "",
+    "你负责为不存在的新文件生成完整源码。",
+    "禁止返回 SEARCH/REPLACE patch。",
+    "禁止返回 diff。",
+    "禁止返回 Markdown code fence。",
+    "禁止返回解释。",
+    "禁止使用 TODO。",
+    "禁止使用 placeholder。",
+    "禁止使用省略号。",
+    "",
+    "必须返回：",
+    "AIOS_FILE_BEGIN",
+    "<complete file source>",
+    "AIOS_FILE_END",
+    "",
+    "源码必须是完整、可编译、可直接写入仓库的最终版本。",
+  ].join("\n");
+}
+
+function parseCreateFileResponse(
+  content: string,
+  expectedPath: string,
+  delimiters: PatchDelimiters,
+) {
+  if (content.length > MAX_PATCH_CHARS) {
+    throw new Error(
+      `AIOS_CREATE_FILE_RESPONSE_TOO_LARGE: ${expectedPath}`,
+    );
+  }
+
+  const match =
+    content.match(
+      /AIOS_FILE_BEGIN\s*\r?\n([\s\S]*?)\r?\nAIOS_FILE_END/i,
+    );
+
+  if (!match) {
+    throw new Error(
+      `AIOS_CREATE_FILE_FORMAT_INVALID: ${expectedPath}`,
+    );
+  }
+
+  const raw = match[1] || "";
+
+  if (!raw.trim()) {
+    throw new Error(
+      `AIOS_CREATE_FILE_SOURCE_EMPTY: ${expectedPath}`,
+    );
+  }
+
+  if (
+    /AIOS_PATCH_BEGIN|AIOS_PATCH_END/i.test(raw) ||
+    containsLeakedPatchDelimiter(raw, delimiters)
+  ) {
+    throw new Error(
+      `AIOS_CREATE_FILE_PROTOCOL_LEAKED: ${expectedPath}`,
+    );
+  }
+
+  return raw;
+}
+
+async function generateNewFile(
+  objective: string,
+  targetPath: string,
+  developmentPrompt: string,
+): Promise<CreateFileGeneration> {
+  let lastError = "AIOS_CREATE_FILE_EMPTY";
+
+  for (
+    let attempt = 1;
+    attempt <= MAX_PATCH_ATTEMPTS;
+    attempt += 1
+  ) {
+    const delimiters = createPatchDelimiters();
+
+    const prompt = [
+      buildCreateFilePrompt(
+        objective,
+        targetPath,
+        developmentPrompt,
+      ),
+      attempt > 1
+        ? [
+            "",
+            "PREVIOUS CREATE FILE ATTEMPT ERROR:",
+            lastError,
+            "",
+            "IMPORTANT:",
+            "Return only AIOS_FILE_BEGIN / AIOS_FILE_END with complete source.",
+            "Do not return SEARCH/REPLACE patches.",
+          ].join("\n")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const response = await runBrain(
+      prompt,
+      buildCreateFileSystemPrompt(),
+    );
+
+    if (!response.success) {
+      lastError =
+        response.error ||
+        "AIOS create-file generation failed.";
+
+      continue;
+    }
+
+    try {
+      const raw = parseCreateFileResponse(
+        response.content,
+        targetPath,
+        delimiters,
+      );
+
+      const finalContent = validateFinalSource(
+        targetPath,
+        raw,
+        delimiters,
+      );
+
+      return {
+        path: targetPath,
+        content: finalContent,
+        delimiters,
+      };
+    } catch (error) {
+      lastError =
+        error instanceof Error
+          ? error.message
+          : "AIOS create-file validation failed.";
+    }
+  }
+
+  throw new Error(
+    `AIOS_CREATE_FILE_GENERATION_FAILED: Failed to generate complete source for new file "${targetPath}" after ${MAX_PATCH_ATTEMPTS} attempt(s). Last error: ${lastError}`,
+  );
+}
+
+async function fileExists(
+  path: string,
+  accessToken?: string,
+  ref: string = BRANCH,
+) {
+  const result = await readGitHubFile({
+    repo: REPOSITORY,
+    path,
+    ref,
+    accessToken,
+  });
+
+  if (result.success && result.data) {
+    return true;
+  }
+
+  const errorMessage =
+    "error" in result && result.error
+      ? String(result.error)
+      : "";
+
+  if (
+    /not\s*found/i.test(errorMessage) ||
+    /404/.test(errorMessage)
+  ) {
+    return false;
+  }
+
+  return false;
+}
+
 async function runBrain(
   prompt: string,
   systemPrompt: string,
@@ -2152,6 +2367,57 @@ export async function executeAutonomousDevelopmentAgent(
     for (
       const targetPath of targetPaths
     ) {
+      updateAutonomousDevelopmentTask(
+        taskId,
+        {
+          phase:
+            "READING",
+          reason:
+            `Checking target file existence: ${targetPath}`,
+        },
+      );
+
+      const exists =
+        await fileExists(
+          targetPath,
+          input.accessToken,
+        );
+
+      if (!exists) {
+        if (!hasExplicitTargets) {
+          throw new Error(
+            `AIOS_TARGET_FILE_MISSING: ${targetPath}`,
+          );
+        }
+
+        updateAutonomousDevelopmentTask(
+          taskId,
+          {
+            phase:
+              "GENERATING",
+            reason:
+              `AIOS is generating complete source for new file ${targetPath}.`,
+          },
+        );
+
+        const created =
+          await generateNewFile(
+            objective,
+            targetPath,
+            developmentPrompt,
+          );
+
+        originalContents[
+          targetPath
+        ] = "";
+
+        patchedContents[
+          targetPath
+        ] = created.content;
+
+        continue;
+      }
+
       updateAutonomousDevelopmentTask(
         taskId,
         {
