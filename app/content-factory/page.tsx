@@ -405,6 +405,7 @@ export default function ContentFactoryPage() {
           },
           body: JSON.stringify({
             operation: "plan",
+            projectId: project.id,
             prompt: promptParts.join("\n"),
             title: project.title,
             description:
@@ -509,6 +510,7 @@ export default function ContentFactoryPage() {
           },
           body: JSON.stringify({
             operation: "render",
+            projectId: project.id,
             paidConsent: true,
             prompt: promptParts.join("\n"),
             title: project.title,
