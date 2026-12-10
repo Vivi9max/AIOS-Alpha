@@ -344,6 +344,71 @@ export async function deleteOwnerProject(
   return true;
 }
 
+export async function getOwnerProject(
+  ownerId: string,
+  projectId: string,
+): Promise<ContentFactoryProject | null> {
+  await assertRedisReady();
+
+  if (!validProjectId(projectId)) {
+    return null;
+  }
+
+  const project =
+    await storage.get<ContentFactoryProject>(
+      projectKey(projectId),
+    );
+
+  if (
+    !project ||
+    project.ownerId !== ownerId
+  ) {
+    return null;
+  }
+
+  return project;
+}
+
+export async function updateOwnerProject(
+  ownerId: string,
+  projectId: string,
+  patch: Partial<ContentFactoryProjectInput>,
+  status?: ContentFactoryProjectStatus,
+): Promise<ContentFactoryProject | null> {
+  await assertRedisReady();
+
+  if (!validProjectId(projectId)) {
+    return null;
+  }
+
+  const key =
+    projectKey(projectId);
+
+  const project =
+    await storage.get<ContentFactoryProject>(key);
+
+  if (
+    !project ||
+    project.ownerId !== ownerId
+  ) {
+    return null;
+  }
+
+  const updated: ContentFactoryProject = {
+    ...project,
+    ...patch,
+    id: project.id,
+    ownerId: project.ownerId,
+    status: status ?? project.status,
+    createdAt: project.createdAt,
+    updatedAt: Date.now(),
+  };
+
+  await storage.set(key, updated);
+
+  return updated;
+}
+
 export async function listFounderProjects(): Promise<
   ContentFactoryProject[]
 > {

@@ -98,6 +98,25 @@ type RenderState = {
   error?: string;
 };
 
+type ProjectAsset = {
+  id: string;
+  projectId: string;
+  kind: "image" | "video" | "voice" | "music";
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: number;
+};
+
+type AssetState = {
+  status: "idle" | "loading" | "uploading" | "success" | "error";
+  assets: ProjectAsset[];
+  uploading?: boolean;
+  progressLabel?: string;
+  error?: string;
+};
+
 function extractVideoAssetUrl(
   data: Record<string, unknown>,
 ): string {
@@ -256,6 +275,9 @@ export default function ContentFactoryPage() {
 
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
+
+  const [assets, setAssets] =
+    useState<Record<string, AssetState>>({});
 
   const refresh = useCallback(
     async () => {
@@ -569,6 +591,290 @@ export default function ContentFactoryPage() {
     }
   }
 
+  const loadAssets = useCallback(
+    async (projectId: string) => {
+      setAssets((current) => ({
+        ...current,
+        [projectId]: {
+          status: "loading",
+          assets: current[projectId]?.assets || [],
+        },
+      }));
+
+      try {
+        const response = await fetch(
+          `/api/content-factory/projects/${encodeURIComponent(
+            projectId,
+          )}/assets`,
+          {
+            cache: "no-store",
+          },
+        );
+
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.error || "素材读取失败",
+          );
+        }
+
+        const list: ProjectAsset[] = Array.isArray(
+          data.assets,
+        )
+          ? (data.assets as ProjectAsset[])
+          : [];
+
+        setAssets((current) => ({
+          ...current,
+          [projectId]: {
+            status: "success",
+            assets: list,
+          },
+        }));
+      } catch (err) {
+        setAssets((current) => ({
+          ...current,
+          [projectId]: {
+            status: "error",
+            assets: current[projectId]?.assets || [],
+            error:
+              err instanceof Error
+                ? err.message
+                : "素材读取失败",
+          },
+        }));
+      }
+    },
+    [],
+  );
+
+  async function uploadAsset(
+    project: Project,
+    file: File,
+    kind: ProjectAsset["kind"],
+  ) {
+    setAssets((current) => ({
+      ...current,
+      [project.id]: {
+        status: "uploading",
+        assets: current[project.id]?.assets || [],
+        uploading: true,
+        progressLabel: `正在上传 ${file.name}…`,
+      },
+    }));
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("kind", kind);
+
+      const response = await fetch(
+        `/api/content-factory/projects/${encodeURIComponent(
+          project.id,
+        )}/assets`,
+        {
+          method: "POST",
+          body: formData,
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || "素材上传失败",
+        );
+      }
+
+      const asset = data.asset as ProjectAsset | undefined;
+
+      setAssets((current) => {
+        const existing =
+          current[project.id]?.assets || [];
+        const nextAssets =
+          asset &&
+          typeof asset.id === "string"
+            ? [...existing, asset]
+            : existing;
+
+        return {
+          ...current,
+          [project.id]: {
+            status: "success",
+            assets: nextAssets,
+            uploading: false,
+          },
+        };
+      });
+    } catch (err) {
+      setAssets((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          assets: current[project.id]?.assets || [],
+          uploading: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "素材上传失败",
+        },
+      }));
+    }
+  }
+
+  async function removeAsset(
+    projectId: string,
+    assetId: string,
+  ) {
+    try {
+      const response = await fetch(
+        `/api/content-factory/projects/${encodeURIComponent(
+          projectId,
+        )}/assets?assetId=${encodeURIComponent(assetId)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.error || "素材删除失败",
+        );
+      }
+
+      setAssets((current) => {
+        const existing =
+          current[projectId]?.assets || [];
+
+        return {
+          ...current,
+          [projectId]: {
+            status: "success",
+            assets: existing.filter(
+              (item) => item.id !== assetId,
+            ),
+          },
+        };
+      });
+    } catch (err) {
+      setAssets((current) => ({
+        ...current,
+        [projectId]: {
+          status: "error",
+          assets: current[projectId]?.assets || [],
+          error:
+            err instanceof Error
+              ? err.message
+              : "素材删除失败",
+        },
+      }));
+    }
+  }
+
+  async function renderLocalProject(
+    project: Project,
+  ) {
+    if (renders[project.id]?.status === "loading") {
+      return;
+    }
+
+    const projectAssets =
+      assets[project.id]?.assets || [];
+
+    const visualAssets = projectAssets.filter(
+      (asset) =>
+        asset.kind === "image" ||
+        asset.kind === "video",
+    );
+
+    if (visualAssets.length === 0) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            "请先上传至少一张图片或一段视频素材，再使用本地素材渲染。",
+        },
+      }));
+      return;
+    }
+
+    setRenders((current) => ({
+      ...current,
+      [project.id]: {
+        status: "loading",
+      },
+    }));
+
+    try {
+      const response = await fetch(
+        "/api/media",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            operation: "render",
+            mode: "local-assets",
+            projectId: project.id,
+            paidConsent: false,
+            assetIds: projectAssets.map(
+              (asset) => asset.id,
+            ),
+            language: project.language,
+            aspectRatio: project.aspectRatio,
+            targetPlatform: project.platform,
+            durationSeconds:
+              project.durationSeconds,
+            style: project.style,
+            title: project.title,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success === false) {
+        throw new Error(
+          data.error || "本地素材成片生成失败",
+        );
+      }
+
+      const videoUrl = extractVideoAssetUrl(
+        data as Record<string, unknown>,
+      );
+
+      if (!videoUrl) {
+        throw new Error(
+          "成片生成未返回可用的持久化视频资产。",
+        );
+      }
+
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          videoUrl,
+        },
+      }));
+    } catch (err) {
+      setRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error
+              ? err.message
+              : "本地素材成片生成失败",
+        },
+      }));
+    }
+  }
+
   async function removeProject(
     id: string,
   ) {
@@ -726,7 +1032,8 @@ export default function ContentFactoryPage() {
             }}
           >
             创建商业视频制作项目，提交需求并管理项目记录。
-            真实素材生成与成片交付将在后续生产模块接入。
+            你可以上传自有图片、视频、配音与音乐素材，
+            并使用“用本地素材渲染”在不调用任何付费 API 的情况下生成真实 MP4。
           </p>
         </header>
 
@@ -1253,6 +1560,25 @@ export default function ContentFactoryPage() {
                       </button>
 
                       <button
+                        disabled={
+                          renders[project.id]?.status ===
+                          "loading"
+                        }
+                        onClick={() =>
+                          void renderLocalProject(project)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "7px 11px",
+                        }}
+                      >
+                        {renders[project.id]?.status ===
+                        "loading"
+                          ? "渲染中…"
+                          : "用本地素材渲染"}
+                      </button>
+
+                      <button
                         onClick={() =>
                           void removeProject(project.id)
                         }
@@ -1264,6 +1590,290 @@ export default function ContentFactoryPage() {
                         删除
                       </button>
                     </div>
+                  </div>
+
+                  <div
+                    style={{
+                      marginTop: 14,
+                      borderTop: "1px solid #e4e7ec",
+                      paddingTop: 14,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <strong
+                        style={{
+                          fontSize: 14,
+                          color: "#182230",
+                        }}
+                      >
+                        项目素材
+                      </strong>
+
+                      <button
+                        onClick={() =>
+                          void loadAssets(project.id)
+                        }
+                        style={{
+                          ...buttonStyle("secondary"),
+                          padding: "5px 10px",
+                          fontSize: 12,
+                        }}
+                      >
+                        {assets[project.id]?.status ===
+                        "loading"
+                          ? "读取中…"
+                          : "读取素材"}
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        marginBottom: 10,
+                      }}
+                    >
+                      {(
+                        [
+                          {
+                            kind: "image" as const,
+                            label: "上传图片",
+                            accept: "image/*",
+                          },
+                          {
+                            kind: "video" as const,
+                            label: "上传视频",
+                            accept: "video/*",
+                          },
+                          {
+                            kind: "voice" as const,
+                            label: "上传配音",
+                            accept: "audio/*",
+                          },
+                          {
+                            kind: "music" as const,
+                            label: "上传音乐",
+                            accept: "audio/*",
+                          },
+                        ]
+                      ).map((entry) => (
+                        <label
+                          key={entry.kind}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "6px 11px",
+                            borderRadius: 10,
+                            background: "#f2f4f7",
+                            color: "#344054",
+                            fontSize: 12,
+                            fontWeight: 650,
+                            cursor:
+                              assets[project.id]
+                                ?.uploading
+                                ? "not-allowed"
+                                : "pointer",
+                          }}
+                        >
+                          {entry.label}
+                          <input
+                            type="file"
+                            accept={entry.accept}
+                            disabled={
+                              assets[project.id]
+                                ?.uploading === true
+                            }
+                            style={{ display: "none" }}
+                            onChange={(event) => {
+                              const file =
+                                event.target
+                                  .files?.[0];
+                              event.target.value = "";
+                              if (!file) {
+                                return;
+                              }
+                              void uploadAsset(
+                                project,
+                                file,
+                                entry.kind,
+                              );
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {assets[project.id]?.uploading && (
+                      <p
+                        role="status"
+                        style={{
+                          margin: "0 0 10px",
+                          padding: 10,
+                          borderRadius: 10,
+                          background: "#f2f4f7",
+                          color: "#475467",
+                          fontSize: 12,
+                        }}
+                      >
+                        {assets[project.id]
+                          ?.progressLabel ||
+                          "正在上传素材…"}
+                      </p>
+                    )}
+
+                    {assets[project.id]?.status ===
+                      "error" &&
+                      assets[project.id]?.error && (
+                      <p
+                        role="alert"
+                        style={{
+                          margin: "0 0 10px",
+                          padding: 10,
+                          borderRadius: 10,
+                          background: "#fff1f0",
+                          color: "#b42318",
+                          fontSize: 12,
+                        }}
+                      >
+                        {assets[project.id]?.error}
+                      </p>
+                    )}
+
+                    {(assets[project.id]?.assets || [])
+                      .length === 0 ? (
+                      <p
+                        style={{
+                          margin: 0,
+                          color: "#98a2b3",
+                          fontSize: 12,
+                        }}
+                      >
+                        尚未上传素材。上传图片或视频后可使用“用本地素材渲染”生成零付费 API 的 MP4。
+                      </p>
+                    ) : (
+                      <div
+                        style={{
+                          display: "grid",
+                          gap: 8,
+                        }}
+                      >
+                        {(assets[project.id]?.assets || []).map(
+                          (asset) => (
+                            <div
+                              key={asset.id}
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                justifyContent:
+                                  "space-between",
+                                alignItems: "center",
+                                gap: 8,
+                                border:
+                                  "1px solid #e4e7ec",
+                                borderRadius: 10,
+                                padding: 10,
+                                background: "#fafbfc",
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontSize: 12,
+                                  color: "#344054",
+                                  minWidth: 0,
+                                  wordBreak: "break-all",
+                                }}
+                              >
+                                <strong
+                                  style={{
+                                    color: "#175cd3",
+                                    marginRight: 6,
+                                  }}
+                                >
+                                  {asset.kind === "image"
+                                    ? "图片"
+                                    : asset.kind ===
+                                        "video"
+                                      ? "视频"
+                                      : asset.kind ===
+                                          "voice"
+                                        ? "配音"
+                                        : "音乐"}
+                                </strong>
+                                {asset.fileName}
+                                <span
+                                  style={{
+                                    color: "#98a2b3",
+                                    marginLeft: 6,
+                                  }}
+                                >
+                                  {Math.max(
+                                    1,
+                                    Math.round(
+                                      asset.sizeBytes /
+                                        1024,
+                                    ),
+                                  )}{" "}
+                                  KB
+                                </span>
+                              </div>
+
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: 6,
+                                }}
+                              >
+                                <a
+                                  href={asset.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    padding: "5px 10px",
+                                    borderRadius: 8,
+                                    background: "#f2f4f7",
+                                    color: "#344054",
+                                    fontSize: 12,
+                                    fontWeight: 650,
+                                    textDecoration: "none",
+                                  }}
+                                >
+                                  预览
+                                </a>
+
+                                <button
+                                  onClick={() =>
+                                    void removeAsset(
+                                      project.id,
+                                      asset.id,
+                                    )
+                                  }
+                                  style={{
+                                    ...buttonStyle(
+                                      "danger",
+                                    ),
+                                    padding: "5px 10px",
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {plans[project.id]?.status ===
@@ -1657,7 +2267,8 @@ export default function ContentFactoryPage() {
             lineHeight: 1.6,
           }}
         >
-          C172.2.1 · Secure One-Click Video Production.
+          C176.1 · User Media to MP4 Production Pipeline.
+          上传自有素材后可使用“用本地素材渲染”生成零付费 API 的 MP4。
           一键生成成片需要你明确确认后才会调用付费媒体供应商；
           实际费用由供应商决定，AIOS 不提供价格估算。
           项目使用本浏览器匿名会话标识归属；

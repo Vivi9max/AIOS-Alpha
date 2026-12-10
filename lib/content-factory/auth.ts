@@ -13,6 +13,10 @@ import type {
   ContentFactorySession,
 } from "./types";
 
+import {
+  getProject,
+} from "./store";
+
 const COOKIE_NAME =
   "aios_cf_session";
 
@@ -151,6 +155,60 @@ export function readContentFactorySession(
   return {
     ownerId,
     expiresAt,
+  };
+}
+
+export async function requireProjectOwnership(
+  request: NextRequest,
+  projectId: string,
+): Promise<
+  | { ok: true; session: ContentFactorySession }
+  | { ok: false; status: number; error: string }
+> {
+  const session =
+    readContentFactorySession(request);
+
+  if (!session) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Authentication required.",
+    };
+  }
+
+  const trimmedProjectId =
+    projectId.trim();
+
+  if (!trimmedProjectId) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Project ID is required.",
+    };
+  }
+
+  const project =
+    await getProject(trimmedProjectId);
+
+  if (!project) {
+    return {
+      ok: false,
+      status: 404,
+      error: "Project not found.",
+    };
+  }
+
+  if (project.ownerId !== session.ownerId) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Project access denied.",
+    };
+  }
+
+  return {
+    ok: true,
+    session,
   };
 }
 

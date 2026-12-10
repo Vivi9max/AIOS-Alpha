@@ -39,3 +39,32 @@ export interface ContentFactorySession {
   ownerId: string;
   expiresAt: number;
 }
+
+export type ContentFactoryMediaKind =
+  | "image"
+  | "video"
+  | "audio"
+  | "music";
+
+export interface ContentFactoryMediaAsset {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  kind: ContentFactoryMediaKind;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageKey: string;
+  createdAt: number;
+}
+
+export interface ContentFactoryMediaAssetPublic {
+  id: string;
+  projectId: string;
+  kind: ContentFactoryMediaKind;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+  url: string;
+}

@@ -15,6 +15,9 @@ const requiredFiles = [
   "proxy.ts",
   "lib/runtime/media/durable-storage.ts",
   "app/api/media/route.ts",
+  "app/api/content-factory/projects/[projectId]/assets/route.ts",
+  "lib/content-factory/assets.ts",
+  "lib/content-factory/render.ts",
 ];
 
 const checks = [];
