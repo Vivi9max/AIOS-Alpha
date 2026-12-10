@@ -76,15 +76,12 @@ import {
 
 import {
   listProjectAssets,
+  listOwnerProjects,
 } from "@/lib/content-factory/store";
 
 import {
   readContentFactorySession,
 } from "@/lib/content-factory/auth";
-
-import {
-  listOwnerProjects,
-} from "@/lib/content-factory/store";
 
 interface ResolvedMediaPrincipal {
   principal: string;
