@@ -2171,7 +2171,7 @@ async function executeLocalAssetsRender(
     }
 
     const type: "image" | "video" =
-      metadata.kind === "image"
+      (metadata as { kind?: string }).kind === "image"
         ? "image"
         : "video";
 
