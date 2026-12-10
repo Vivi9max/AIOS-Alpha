@@ -196,7 +196,7 @@ const REMOVE_INDEX_SCRIPT = [
 
 async function appendIndex(
   rawKey: string,
-  projectId: string,
+  indexId: string,
   limit: number,
 ): Promise<void> {
   await executeRedisCommand<string>([
@@ -204,21 +204,21 @@ async function appendIndex(
     APPEND_INDEX_SCRIPT,
     "1",
     getNamespacedStorageKey(rawKey),
-    projectId,
+    indexId,
     String(limit),
   ]);
 }
 
 async function removeIndex(
   rawKey: string,
-  projectId: string,
+  indexId: string,
 ): Promise<void> {
   await executeRedisCommand<string>([
     "EVAL",
     REMOVE_INDEX_SCRIPT,
     "1",
     getNamespacedStorageKey(rawKey),
-    projectId,
+    indexId,
   ]);
 }
 
