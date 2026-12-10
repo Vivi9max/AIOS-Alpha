@@ -68,3 +68,33 @@ export interface ContentFactoryMediaAssetPublic {
   createdAt: number;
   url: string;
 }
+
+export interface ContentFactorySceneAssetRef {
+  assetId: string;
+  kind: "image" | "video";
+}
+
+export interface ContentFactoryScene {
+  index: number;
+  durationSeconds: number;
+  visualAssetId?: string;
+  voiceAssetId?: string;
+  musicAssetId?: string;
+  caption?: string;
+}
+
+export interface ContentFactoryRenderRequest {
+  projectId: string;
+  scenes: ContentFactoryScene[];
+  silent?: boolean;
+}
+
+export interface ContentFactoryRenderResult {
+  projectId: string;
+  assetId: string;
+  url: string;
+  sizeBytes: number;
+  durationSeconds: number;
+  silent: boolean;
+  createdAt: number;
+}
