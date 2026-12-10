@@ -30,6 +30,9 @@ const ASSET_INDEX_PREFIX =
 const ASSET_PREFIX =
   "aios:content-factory:asset:";
 
+const ASSET_KIND_PREFIX =
+  "aios:content-factory:asset-kind:";
+
 const MAX_ASSETS_PER_PROJECT = 500;
 
 const MAX_PROJECTS_PER_OWNER = 100;
