@@ -75,6 +75,10 @@ import {
 } from "@/lib/runtime/media/durable-storage";
 
 import {
+  listProjectAssets,
+} from "@/lib/content-factory/store";
+
+import {
   readContentFactorySession,
 } from "@/lib/content-factory/auth";
 
@@ -173,6 +177,16 @@ interface MediaRequestBody {
   paidConsent?: unknown;
 
   projectId?: unknown;
+
+  mode?: unknown;
+
+  assetIds?: unknown;
+
+  scenes?: unknown;
+
+  voiceAssetId?: unknown;
+
+  musicAssetId?: unknown;
 }
 
 function jsonResponse(
@@ -431,6 +445,15 @@ function isPaidMediaOperation(operation: MediaOperation): boolean {
     operation === "generate" ||
     operation === "render" ||
     operation === "video-create"
+  );
+}
+
+function isLocalAssetsRenderRequest(
+  body: MediaRequestBody,
+): boolean {
+  return (
+    body.operation === "render" &&
+    body.mode === "local-assets"
   );
 }
 
@@ -1951,6 +1974,497 @@ async function executeComposerPipeline(
   }, allPersistedAssets);
 }
 
+interface LocalAssetsSceneInput {
+  assetId: string;
+  durationSeconds?: number;
+}
+
+interface ResolvedLocalAsset {
+  assetId: string;
+  type: "image" | "video";
+  contentType: string;
+  body: Buffer;
+}
+
+function normalizeLocalSceneInputs(
+  value: unknown,
+): LocalAssetsSceneInput[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const result: LocalAssetsSceneInput[] = [];
+
+  for (const item of value) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+
+    const record = item as Record<string, unknown>;
+    const assetId =
+      typeof record.assetId === "string"
+        ? record.assetId.trim()
+        : "";
+
+    if (!assetId) {
+      continue;
+    }
+
+    result.push({
+      assetId,
+      durationSeconds:
+        typeof record.durationSeconds === "number" &&
+        Number.isFinite(record.durationSeconds) &&
+        record.durationSeconds > 0
+          ? Math.min(Math.max(record.durationSeconds, 1), 120)
+          : undefined,
+    });
+  }
+
+  return result;
+}
+
+async function executeLocalAssetsRender(
+  body: MediaRequestBody,
+  mediaPrincipal: string,
+  userId: string,
+  locale: string,
+): Promise<Record<string, unknown>> {
+  const projectId =
+    asString(body.projectId);
+
+  if (!projectId) {
+    return {
+      success: false,
+      code: "CONTENT_FACTORY_PROJECT_INVALID",
+      content:
+        locale === "zh-CN"
+          ? "本地素材渲染需要有效的项目 ID。"
+          : locale === "ja"
+            ? "ローカル素材のレンダリングには有効なプロジェクト ID が必要です。"
+            : "A valid project ID is required for local-asset rendering.",
+    };
+  }
+
+  const sceneInputs =
+    normalizeLocalSceneInputs(body.scenes);
+
+  const assetIdsFromBody =
+    Array.isArray(body.assetIds)
+      ? body.assetIds
+          .filter(
+            (item): item is string =>
+              typeof item === "string" && item.trim().length > 0,
+          )
+          .map((item) => item.trim())
+      : [];
+
+  const orderedAssetIds: string[] = [];
+  const seen = new Set<string>();
+
+  for (const scene of sceneInputs) {
+    if (!seen.has(scene.assetId)) {
+      seen.add(scene.assetId);
+      orderedAssetIds.push(scene.assetId);
+    }
+  }
+
+  for (const assetId of assetIdsFromBody) {
+    if (!seen.has(assetId)) {
+      seen.add(assetId);
+      orderedAssetIds.push(assetId);
+    }
+  }
+
+  if (orderedAssetIds.length === 0) {
+    return {
+      success: false,
+      code: "MEDIA_LOCAL_ASSETS_REQUIRED",
+      content:
+        locale === "zh-CN"
+          ? "请至少选择一个已上传的图片或视频素材。"
+          : locale === "ja"
+            ? "アップロード済みの画像または動画素材を 1 つ以上選択してください。"
+            : "Select at least one uploaded image or video asset.",
+    };
+  }
+
+  const ownedAssets =
+    await listProjectAssets({
+      ownerId: mediaPrincipal,
+      projectId,
+    });
+
+  const ownedById = new Map(
+    ownedAssets.map((asset) => [asset.id, asset]),
+  );
+
+  for (const assetId of orderedAssetIds) {
+    if (!ownedById.has(assetId)) {
+      return {
+        success: false,
+        code: "CONTENT_FACTORY_ASSET_FORBIDDEN",
+        content:
+          locale === "zh-CN"
+            ? "所选素材不属于当前项目或当前会话。"
+            : locale === "ja"
+              ? "選択した素材はこのプロジェクトまたはセッションに属していません。"
+              : "A selected asset does not belong to this project or session.",
+        projectId,
+      };
+    }
+  }
+
+  const optionalAssetIds: string[] = [];
+
+  const voiceAssetId =
+    asString(body.voiceAssetId);
+
+  if (voiceAssetId) {
+    optionalAssetIds.push(voiceAssetId);
+  }
+
+  const musicAssetId =
+    asString(body.musicAssetId);
+
+  if (musicAssetId) {
+    optionalAssetIds.push(musicAssetId);
+  }
+
+  for (const assetId of optionalAssetIds) {
+    if (!ownedById.has(assetId)) {
+      return {
+        success: false,
+        code: "CONTENT_FACTORY_ASSET_FORBIDDEN",
+        content:
+          locale === "zh-CN"
+            ? "所选音频素材不属于当前项目或当前会话。"
+            : locale === "ja"
+              ? "選択した音声素材はこのプロジェクトまたはセッションに属していません。"
+              : "A selected audio asset does not belong to this project or session.",
+        projectId,
+      };
+    }
+  }
+
+  const resolvedVisuals: ResolvedLocalAsset[] = [];
+
+  for (const assetId of orderedAssetIds) {
+    const metadata = ownedById.get(assetId)!;
+
+    const stored =
+      await retrieveMediaAsset({
+        ownerUserId: mediaPrincipal,
+        assetId,
+      });
+
+    if (!stored || !stored.success || !stored.body) {
+      return {
+        success: false,
+        code: stored?.code || "MEDIA_ASSET_NOT_FOUND",
+        content:
+          stored?.error ||
+          "An uploaded asset could not be read from durable storage.",
+        projectId,
+        assetId,
+      };
+    }
+
+    const type: "image" | "video" =
+      metadata.kind === "image"
+        ? "image"
+        : "video";
+
+    resolvedVisuals.push({
+      assetId,
+      type,
+      contentType:
+        stored.contentType ||
+        (type === "image" ? "image/png" : "video/mp4"),
+      body: Buffer.from(stored.body),
+    });
+  }
+
+  const mediaOptions =
+    normalizeMediaOptions({
+      language: body.language,
+      aspectRatio: body.aspectRatio,
+      durationSeconds: body.durationSeconds,
+    });
+
+  const compositionOptions =
+    buildCompositionOptions(
+      body,
+      mediaOptions,
+    );
+
+  const temporaryDirectory =
+    await fs.mkdtemp(
+      path.join(
+        os.tmpdir(),
+        "aios-local-assets-",
+      ),
+    );
+
+  try {
+    const timelineScenes = [];
+
+    for (let index = 0; index < resolvedVisuals.length; index += 1) {
+      const visual = resolvedVisuals[index];
+      const sceneInput = sceneInputs.find(
+        (scene) => scene.assetId === visual.assetId,
+      );
+
+      const sceneDuration =
+        sceneInput?.durationSeconds ||
+        Math.max(
+          1,
+          Math.round(
+            mediaOptions.durationSeconds /
+              resolvedVisuals.length,
+          ),
+        );
+
+      const extension =
+        visual.type === "image"
+          ? visual.contentType.includes("jpeg")
+            ? "jpg"
+            : visual.contentType.includes("webp")
+              ? "webp"
+              : "png"
+          : "mp4";
+
+      const filePath = path.join(
+        temporaryDirectory,
+        `scene-${index}-${visual.assetId.replace(/[^a-zA-Z0-9_-]/g, "-")}.${extension}`,
+      );
+
+      await fs.writeFile(filePath, visual.body);
+
+      timelineScenes.push({
+        id: `local-scene-${index + 1}`,
+        kind: visual.type,
+        durationSeconds: sceneDuration,
+        localPath: filePath,
+        assetId: visual.assetId,
+      });
+    }
+
+    const totalDuration = timelineScenes.reduce(
+      (sum, scene) => sum + scene.durationSeconds,
+      0,
+    );
+
+    const storyboard = {
+      title:
+        asString(body.title) ||
+        "AIOS Local Assets",
+      description:
+        asString(body.description),
+      language: mediaOptions.language,
+      aspectRatio: mediaOptions.aspectRatio,
+      targetPlatform:
+        asString(body.targetPlatform) ||
+        (mediaOptions.orientation === "landscape"
+          ? "video"
+          : "short-video"),
+      durationSeconds: totalDuration,
+      style: asString(body.style),
+      scenes: timelineScenes.map((scene, index) => ({
+        id: scene.id,
+        index,
+        durationSeconds: scene.durationSeconds,
+        visualPrompt: "",
+        narration: "",
+        metadata: {
+          localAssetId: scene.assetId,
+          localAssetKind: scene.kind,
+        },
+      })),
+      metadata: {
+        source: "local-assets",
+        projectId,
+      },
+    };
+
+    const context = buildContext(
+      userId,
+      locale,
+      [],
+    );
+
+    const initialProject =
+      createOneClickVideoProject(
+        storyboard as never,
+        compositionOptions,
+        context,
+      );
+
+    if (!initialProject.success || !initialProject.project) {
+      return {
+        success: false,
+        code: initialProject.code,
+        content:
+          "AIOS Media composition failed.",
+        errors: initialProject.errors,
+        warnings: initialProject.warnings,
+        projectId,
+      };
+    }
+
+    const plan = initialProject.plan;
+
+    plan.timeline = {
+      ...plan.timeline,
+      visualTracks: plan.timeline.visualTracks.map((track, index) => {
+        const scene = timelineScenes[index];
+
+        if (!scene) {
+          return track;
+        }
+
+        return {
+          ...track,
+          asset: {
+            ...track.asset,
+            id: scene.assetId,
+            type: scene.kind,
+            status: "ready",
+            provider: "uploaded",
+            storageKey: scene.localPath,
+            metadata: {
+              ...(track.asset?.metadata || {}),
+              sceneId: scene.id,
+              localAssetId: scene.assetId,
+              localAssetKind: scene.kind,
+              loopImage: scene.kind === "image",
+            },
+          },
+          metadata: {
+            ...track.metadata,
+            pending: false,
+            provider: "local-assets",
+          },
+        };
+      }),
+      voiceTracks: [],
+      musicTracks: [],
+    };
+
+    plan.assets = plan.timeline.visualTracks
+      .map((track) => track.asset)
+      .filter(Boolean);
+    plan.status = "ready_for_render";
+
+    const render =
+      await renderMedia(
+        plan.render.request,
+        {
+          outputDirectory:
+            process.env.AIOS_MEDIA_OUTPUT_DIR ||
+            undefined,
+          outputFileName:
+            `${plan.projectId}.mp4`,
+          overwrite: true,
+        },
+      );
+
+    if (
+      !render.success ||
+      !render.outputPath ||
+      !render.result.outputAsset
+    ) {
+      return {
+        success: false,
+        code: render.result.code || "MEDIA_RENDER_FAILED",
+        content:
+          render.result.error ||
+          "AIOS local-asset rendering failed.",
+        projectId,
+        plan,
+      };
+    }
+
+    const outputPersistence =
+      await persistMediaAsset({
+        ownerUserId: mediaPrincipal,
+        localPath: render.outputPath,
+        type: "video",
+        projectId,
+      });
+
+    if (!outputPersistence.success || !outputPersistence.assetId) {
+      return {
+        success: false,
+        code: "MEDIA_RENDER_PERSISTENCE_FAILED",
+        content:
+          outputPersistence.error ||
+          "The rendered video could not be saved to durable storage.",
+        projectId,
+      };
+    }
+
+    const stored =
+      await retrieveMediaAsset({
+        ownerUserId: mediaPrincipal,
+        assetId: outputPersistence.assetId,
+      });
+
+    if (!stored.success || !stored.body) {
+      try {
+        await deleteMediaAsset({
+          ownerUserId: mediaPrincipal,
+          assetId: outputPersistence.assetId,
+        });
+      } catch {
+        // Best-effort cleanup after failed read-back verification.
+      }
+
+      return {
+        success: false,
+        code: stored.code || "MEDIA_RENDER_READBACK_FAILED",
+        content:
+          stored.error ||
+          "The rendered video could not be read back from durable storage.",
+        projectId,
+      };
+    }
+
+    return {
+      success: true,
+      code: "C176_1_LOCAL_ASSETS_RENDER_READY",
+      content:
+        "AIOS rendered the uploaded media into a local-assets MP4.",
+      operation: "render",
+      mode: "local-assets",
+      projectId,
+      mediaOptions,
+      output: {
+        assetId: outputPersistence.assetId,
+        url: `/api/media?assetId=${encodeURIComponent(outputPersistence.assetId)}`,
+        contentType: stored.contentType || "video/mp4",
+        size: stored.size || stored.body.byteLength,
+      },
+      render: render.result,
+      runtime: APP_CONFIG.runtimeId,
+      runtimeVersion: APP_CONFIG.version,
+      runtimeRelease: APP_CONFIG.release,
+    };
+  } finally {
+    try {
+      await fs.rm(
+        temporaryDirectory,
+        {
+          recursive: true,
+          force: true,
+        },
+      );
+    } catch {
+      // Best-effort temporary file cleanup.
+    }
+  }
+}
+
 async function executeMediaRequest(
   body: MediaRequestBody,
   mediaPrincipal: string,
@@ -1980,6 +2494,15 @@ async function executeMediaRequest(
   ) {
     return executeDirectVideoStatus(
       body,
+    );
+  }
+
+  if (isLocalAssetsRenderRequest(body)) {
+    return executeLocalAssetsRender(
+      body,
+      mediaPrincipal,
+      userId,
+      locale,
     );
   }
 
@@ -2826,6 +3349,101 @@ export async function POST(
       verifiedContentFactoryProject?.ownerId ||
       contentFactorySession?.ownerId ||
       mediaSession.principal;
+
+    const localAssetsRender =
+      isLocalAssetsRenderRequest(body);
+
+    if (localAssetsRender) {
+      if (!verifiedContentFactoryProject) {
+        return applyIdentityCookie(
+          jsonResponse(
+            {
+              success: false,
+              code: "CONTENT_FACTORY_PROJECT_FORBIDDEN",
+              content:
+                "Local-asset rendering requires an authenticated Content Factory project.",
+            },
+            403,
+          ),
+          identity.userId,
+        );
+      }
+
+      const storageCheck =
+        await verifyDurableStorageConnectivity();
+
+      if (!storageCheck.success) {
+        return applyIdentityCookie(
+          jsonResponse(
+            storageUnavailableResponse(
+              storageCheck.reason || storageCheck.error,
+            ),
+            503,
+          ),
+          identity.userId,
+        );
+      }
+
+      const localResult =
+        await runWithUserContext(
+          identity.userId,
+          () =>
+            executeLocalAssetsRender(
+              body,
+              mediaOwnerId,
+              identity.userId,
+              locale,
+            ),
+        );
+
+      const localClientErrorCodes =
+        new Set([
+          "CONTENT_FACTORY_PROJECT_INVALID",
+          "CONTENT_FACTORY_PROJECT_FORBIDDEN",
+          "CONTENT_FACTORY_ASSET_FORBIDDEN",
+          "MEDIA_LOCAL_ASSETS_REQUIRED",
+          "MEDIA_ASSET_NOT_FOUND",
+        ]);
+
+      const localStatus =
+        localResult.success
+          ? 200
+          : typeof localResult.code === "string" &&
+            localClientErrorCodes.has(localResult.code)
+            ? localResult.code === "CONTENT_FACTORY_ASSET_FORBIDDEN" ||
+              localResult.code === "CONTENT_FACTORY_PROJECT_FORBIDDEN"
+              ? 403
+              : 400
+            : 500;
+
+      const localResponse =
+        applyIdentityCookie(
+          jsonResponse(
+            {
+              ...localResult,
+              userId: identity.userId,
+              identityMode: "anonymous-alpha",
+              dataIsolated: true,
+              locale,
+              runtime: APP_CONFIG.runtimeId,
+              runtimeStage: APP_CONFIG.stage,
+              runtimeVersion: APP_CONFIG.version,
+              runtimeRelease: APP_CONFIG.release,
+              latencyMs: Date.now() - startedAt,
+              timestamp: Date.now(),
+            },
+            localStatus,
+          ),
+          identity.userId,
+        );
+
+      return mediaSession.cookieValue
+        ? setMediaSessionCookie(
+            localResponse,
+            mediaSession.cookieValue,
+          )
+        : localResponse;
+    }
 
     if (
       isPaidMediaOperation(operation) &&
