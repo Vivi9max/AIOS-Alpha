@@ -866,6 +866,167 @@ async function getOwnedAsset(
   return record;
 }
 
+export async function getOwnedMediaAsset(input: {
+  ownerUserId: string;
+  assetId: string;
+  projectId?: string;
+}): Promise<DurableMediaAssetRecord | null> {
+  const record = await getOwnedAsset(
+    input.ownerUserId,
+    input.assetId,
+  );
+
+  if (!record) return null;
+
+  if (
+    typeof input.projectId === "string" &&
+    input.projectId.length > 0 &&
+    record.projectId !== input.projectId
+  ) {
+    return null;
+  }
+
+  return record;
+}
+
+export async function listOwnedMediaAssets(input: {
+  ownerUserId: string;
+  projectId?: string;
+  type?: string;
+}): Promise<DurableMediaAssetRecord[]> {
+  const owner = safePrincipal(input.ownerUserId);
+  if (!owner) return [];
+
+  const prefix = metadataKey("");
+
+  const keys = await storage.keys(prefix);
+  if (!keys || keys.length === 0) return [];
+
+  const records: DurableMediaAssetRecord[] = [];
+
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+
+    const assetId = key.slice(prefix.length);
+    if (!/^[a-f0-9]{32}$/.test(assetId)) continue;
+
+    const record = await storage.get<DurableMediaAssetRecord>(key);
+    if (!record) continue;
+    if (record.ownerUserId !== owner) continue;
+    if (!isTrustedObjectKey(record.objectKey)) continue;
+    if (
+      typeof input.projectId === "string" &&
+      input.projectId.length > 0 &&
+      record.projectId !== input.projectId
+    ) {
+      continue;
+    }
+    if (
+      typeof input.type === "string" &&
+      input.type.length > 0 &&
+      record.type !== input.type
+    ) {
+      continue;
+    }
+
+    records.push(record);
+  }
+
+  records.sort((left, right) => right.createdAt - left.createdAt);
+
+  return records;
+}
+
+export async function persistMediaAssetBuffer(input: {
+  ownerUserId: string;
+  projectId: string;
+  type: string;
+  mimeType: string;
+  body: Buffer;
+  sceneId?: string;
+}): Promise<{
+  success: boolean;
+  assetId?: string;
+  error?: string;
+}> {
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    return {
+      success: false,
+      error: status.reason || "Durable media storage is not configured.",
+    };
+  }
+
+  const ownerUserId = normalizeOwnerId(input.ownerUserId);
+
+  if (!Buffer.isBuffer(input.body) || input.body.byteLength === 0) {
+    return {
+      success: false,
+      error: "Uploaded media payload is empty.",
+    };
+  }
+
+  if (input.body.byteLength > MAX_ASSET_BYTES) {
+    return {
+      success: false,
+      error: `Media asset exceeds the ${MAX_ASSET_BYTES} byte upload limit.`,
+    };
+  }
+
+  const projectId =
+    (input.projectId || "default")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 100) || "default";
+
+  const assetId = createAssetId();
+  const objectKey = `media/${ownerUserId}/${projectId}/${assetId}`;
+  const mimeType =
+    typeof input.mimeType === "string" && input.mimeType.trim()
+      ? input.mimeType.trim()
+      : "application/octet-stream";
+
+  try {
+    await putObject(objectKey, input.body, mimeType);
+
+    const record: DurableMediaAssetRecord = {
+      id: assetId,
+      ownerUserId,
+      objectKey,
+      mimeType,
+      sizeBytes: input.body.byteLength,
+      type: input.type,
+      sceneId: input.sceneId,
+      projectId,
+      createdAt: Date.now(),
+    };
+
+    try {
+      await storage.set(metadataKey(assetId), record);
+    } catch (error) {
+      try {
+        await deleteDurableMediaObject(objectKey);
+      } catch {
+        // Best-effort cleanup if metadata commit fails.
+      }
+      throw error;
+    }
+
+    return {
+      success: true,
+      assetId,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unable to persist media asset.",
+    };
+  }
+}
+
 export async function retrieveMediaAsset(input: {
   ownerUserId: string;
   assetId: string;

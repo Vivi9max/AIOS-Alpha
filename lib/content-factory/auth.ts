@@ -173,3 +173,23 @@ export function assertSameOrigin(
     return false;
   }
 }
+
+export function requireContentFactorySession(
+  request: NextRequest,
+): ContentFactorySession | null {
+  return readContentFactorySession(request);
+}
+
+export function isContentFactorySessionOwner(
+  session: ContentFactorySession | null,
+  ownerId: string,
+): boolean {
+  if (!session) {
+    return false;
+  }
+
+  return safeEqual(
+    session.ownerId,
+    ownerId,
+  );
+}

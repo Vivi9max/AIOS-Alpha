@@ -24,6 +24,14 @@ const FOUNDER_INDEX_KEY =
 const PROJECT_PREFIX =
   "aios:content-factory:project:";
 
+const ASSET_INDEX_PREFIX =
+  "aios:content-factory:assets:";
+
+const ASSET_PREFIX =
+  "aios:content-factory:asset:";
+
+const MAX_ASSETS_PER_PROJECT = 500;
+
 const MAX_PROJECTS_PER_OWNER = 100;
 const MAX_FOUNDER_INDEX = 10000;
 
@@ -37,6 +45,24 @@ function projectKey(
   projectId: string,
 ): string {
   return `${PROJECT_PREFIX}${projectId}`;
+}
+
+function assetIndexKey(
+  projectId: string,
+): string {
+  return `${ASSET_INDEX_PREFIX}${projectId}`;
+}
+
+function assetKey(
+  assetId: string,
+): string {
+  return `${ASSET_PREFIX}${assetId}`;
+}
+
+function validAssetId(
+  value: string,
+): boolean {
+  return /^cfa_[a-f0-9-]{36}$/.test(value);
 }
 
 function validProjectId(
@@ -371,4 +397,213 @@ export async function listFounderProjects(): Promise<
       (a, b) =>
         b.createdAt - a.createdAt,
     );
+}
+
+export type ContentFactoryAssetKind =
+  | "image"
+  | "video"
+  | "voice"
+  | "music";
+
+export interface ContentFactoryAsset {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  kind: ContentFactoryAssetKind;
+  fileName: string;
+  contentType: string;
+  size: number;
+  storageKey: string;
+  createdAt: number;
+}
+
+export interface ContentFactoryAssetInput {
+  kind: ContentFactoryAssetKind;
+  fileName: string;
+  contentType: string;
+  size: number;
+  storageKey: string;
+}
+
+export async function getOwnedProject(
+  ownerId: string,
+  projectId: string,
+): Promise<ContentFactoryProject | null> {
+  await assertRedisReady();
+
+  if (!validProjectId(projectId)) {
+    return null;
+  }
+
+  const project =
+    await storage.get<ContentFactoryProject>(
+      projectKey(projectId),
+    );
+
+  if (
+    !project ||
+    project.ownerId !== ownerId
+  ) {
+    return null;
+  }
+
+  return project;
+}
+
+export async function createProjectAsset(
+  ownerId: string,
+  projectId: string,
+  input: ContentFactoryAssetInput,
+): Promise<ContentFactoryAsset> {
+  await assertRedisReady();
+
+  const project =
+    await getOwnedProject(ownerId, projectId);
+
+  if (!project) {
+    throw new Error(
+      "CONTENT_FACTORY_PROJECT_NOT_FOUND",
+    );
+  }
+
+  const now = Date.now();
+
+  const asset: ContentFactoryAsset = {
+    id: `cfa_${randomUUID()}`,
+    projectId,
+    ownerId,
+    kind: input.kind,
+    fileName: input.fileName,
+    contentType: input.contentType,
+    size: input.size,
+    storageKey: input.storageKey,
+    createdAt: now,
+  };
+
+  const key =
+    assetKey(asset.id);
+
+  await storage.set(key, asset);
+
+  try {
+    await appendIndex(
+      assetIndexKey(projectId),
+      asset.id,
+      MAX_ASSETS_PER_PROJECT,
+    );
+  } catch (error) {
+    await storage.delete(key).catch(() => undefined);
+
+    await removeIndex(
+      assetIndexKey(projectId),
+      asset.id,
+    ).catch(() => undefined);
+
+    throw error;
+  }
+
+  return asset;
+}
+
+export async function listProjectAssets(
+  ownerId: string,
+  projectId: string,
+): Promise<ContentFactoryAsset[]> {
+  await assertRedisReady();
+
+  const project =
+    await getOwnedProject(ownerId, projectId);
+
+  if (!project) {
+    return [];
+  }
+
+  const ids =
+    await readIndex(assetIndexKey(projectId));
+
+  const records = await Promise.all(
+    ids.map((id) =>
+      storage.get<ContentFactoryAsset>(
+        assetKey(id),
+      ),
+    ),
+  );
+
+  return records
+    .filter(
+      (
+        item,
+      ): item is ContentFactoryAsset =>
+        Boolean(
+          item &&
+          item.ownerId === ownerId &&
+          item.projectId === projectId,
+        ),
+    )
+    .sort(
+      (a, b) =>
+        b.createdAt - a.createdAt,
+    );
+}
+
+export async function getProjectAsset(
+  ownerId: string,
+  projectId: string,
+  assetId: string,
+): Promise<ContentFactoryAsset | null> {
+  await assertRedisReady();
+
+  if (!validAssetId(assetId)) {
+    return null;
+  }
+
+  const project =
+    await getOwnedProject(ownerId, projectId);
+
+  if (!project) {
+    return null;
+  }
+
+  const asset =
+    await storage.get<ContentFactoryAsset>(
+      assetKey(assetId),
+    );
+
+  if (
+    !asset ||
+    asset.ownerId !== ownerId ||
+    asset.projectId !== projectId
+  ) {
+    return null;
+  }
+
+  return asset;
+}
+
+export async function deleteProjectAsset(
+  ownerId: string,
+  projectId: string,
+  assetId: string,
+): Promise<ContentFactoryAsset | null> {
+  await assertRedisReady();
+
+  const asset =
+    await getProjectAsset(
+      ownerId,
+      projectId,
+      assetId,
+    );
+
+  if (!asset) {
+    return null;
+  }
+
+  await storage.delete(assetKey(asset.id));
+
+  await removeIndex(
+    assetIndexKey(projectId),
+    asset.id,
+  );
+
+  return asset;
 }
