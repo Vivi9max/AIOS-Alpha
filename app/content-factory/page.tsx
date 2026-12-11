@@ -101,11 +101,85 @@ const labelStyle: React.CSSProperties = {
   color: "#344054",
 };
 
+const statusStyle: React.CSSProperties = {
+  marginTop: 14,
+  padding: 12,
+  borderRadius: 10,
+  background: "#f2f4f7",
+  color: "#475467",
+  fontSize: 13,
+  lineHeight: 1.6,
+};
+
+const errorStyle: React.CSSProperties = {
+  marginTop: 14,
+  padding: 12,
+  borderRadius: 10,
+  background: "#fff1f0",
+  color: "#b42318",
+  fontSize: 13,
+  whiteSpace: "pre-wrap",
+  lineHeight: 1.6,
+};
+
+const sceneTextStyle: React.CSSProperties = {
+  margin: "7px 0 0",
+  fontSize: 13,
+  color: "#475467",
+  lineHeight: 1.55,
+};
+
+function buttonStyle(
+  kind: "primary" | "secondary" | "danger" | "success",
+): React.CSSProperties {
+  const base: React.CSSProperties = {
+    border: 0,
+    borderRadius: 10,
+    padding: "11px 16px",
+    fontSize: 14,
+    fontWeight: 650,
+    cursor: "pointer",
+  };
+
+  if (kind === "primary") {
+    return {
+      ...base,
+      background: "#175cd3",
+      color: "#fff",
+    };
+  }
+
+  if (kind === "success") {
+    return {
+      ...base,
+      background: "#067647",
+      color: "#fff",
+    };
+  }
+
+  if (kind === "danger") {
+    return {
+      ...base,
+      background: "#fff",
+      color: "#b42318",
+      border: "1px solid #fecdca",
+    };
+  }
+
+  return {
+    ...base,
+    background: "#f2f4f7",
+    color: "#344054",
+  };
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
+
   if (bytes < 1024 * 1024) {
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
+
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -139,7 +213,9 @@ function getWarnings(
   );
 }
 
-function extractVideoUrl(data: Record<string, unknown>): string {
+function extractVideoUrl(
+  data: Record<string, unknown>,
+): string {
   const visited = new Set<object>();
   const candidates: Record<string, unknown>[] = [];
 
@@ -263,6 +339,38 @@ function validateFile(file: File): string | null {
   return null;
 }
 
+function validateAssetSelection(
+  assets: ProjectAsset[],
+): string | null {
+  const visuals = assets.filter(
+    (asset) =>
+      asset.kind === "image" ||
+      asset.kind === "video",
+  );
+
+  const voices = assets.filter(
+    (asset) => asset.kind === "voice",
+  );
+
+  const music = assets.filter(
+    (asset) => asset.kind === "music",
+  );
+
+  if (visuals.length === 0) {
+    return "至少选择一张图片或一个视频。";
+  }
+
+  if (voices.length > 1) {
+    return "配音最多选择一个文件。";
+  }
+
+  if (music.length > 1) {
+    return "背景音乐最多选择一个文件。";
+  }
+
+  return null;
+}
+
 export default function ContentFactoryPage() {
   const [form, setForm] = useState(initialForm);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -277,8 +385,14 @@ export default function ContentFactoryPage() {
   const [renders, setRenders] =
     useState<Record<string, RenderState>>({});
 
+  const [localRenders, setLocalRenders] =
+    useState<Record<string, RenderState>>({});
+
   const [projectAssets, setProjectAssets] =
     useState<Record<string, ProjectAsset[]>>({});
+
+  const [selectedAssets, setSelectedAssets] =
+    useState<Record<string, string[]>>({});
 
   const [assetBusy, setAssetBusy] =
     useState<Record<string, boolean>>({});
@@ -305,9 +419,10 @@ export default function ContentFactoryPage() {
         throw new Error(data.error || "项目读取失败");
       }
 
-      setProjects(
-        Array.isArray(data.projects) ? data.projects : [],
-      );
+      const nextProjects: Project[] =
+        Array.isArray(data.projects) ? data.projects : [];
+
+      setProjects(nextProjects);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "项目读取失败",
@@ -331,12 +446,26 @@ export default function ContentFactoryPage() {
           throw new Error(data.error || "素材读取失败");
         }
 
+        const nextAssets: ProjectAsset[] =
+          Array.isArray(data.assets) ? data.assets : [];
+
         setProjectAssets((current) => ({
           ...current,
-          [project.id]: Array.isArray(data.assets)
-            ? data.assets
-            : [],
+          [project.id]: nextAssets,
         }));
+
+        setSelectedAssets((current) => {
+          const validIds = new Set(
+            nextAssets.map((asset) => asset.id),
+          );
+
+          return {
+            ...current,
+            [project.id]: (current[project.id] || []).filter(
+              (id) => validIds.has(id),
+            ),
+          };
+        });
 
         setAssetErrors((current) => ({
           ...current,
@@ -633,6 +762,71 @@ export default function ContentFactoryPage() {
     }
   }
 
+  function toggleProjectAsset(
+    project: Project,
+    asset: ProjectAsset,
+    checked: boolean,
+  ) {
+    setAssetErrors((current) => ({
+      ...current,
+      [project.id]: "",
+    }));
+
+    setSelectedAssets((current) => {
+      const previous = current[project.id] || [];
+
+      if (!checked) {
+        return {
+          ...current,
+          [project.id]: previous.filter((id) => id !== asset.id),
+        };
+      }
+
+      const selected = (projectAssets[project.id] || []).filter(
+        (item) => previous.includes(item.id),
+      );
+
+      const alreadySelected = selected.some(
+        (item) => item.id === asset.id,
+      );
+
+      if (alreadySelected) return current;
+
+      if (asset.kind === "voice") {
+        const existing = selected.find(
+          (item) => item.kind === "voice",
+        );
+
+        if (existing) {
+          setAssetErrors((errors) => ({
+            ...errors,
+            [project.id]: "配音最多选择一个文件，请先取消当前配音。",
+          }));
+          return current;
+        }
+      }
+
+      if (asset.kind === "music") {
+        const existing = selected.find(
+          (item) => item.kind === "music",
+        );
+
+        if (existing) {
+          setAssetErrors((errors) => ({
+            ...errors,
+            [project.id]: "背景音乐最多选择一个文件，请先取消当前音乐。",
+          }));
+          return current;
+        }
+      }
+
+      return {
+        ...current,
+        [project.id]: [...previous, asset.id],
+      };
+    });
+  }
+
   async function planProject(project: Project) {
     setPlans((current) => ({
       ...current,
@@ -692,6 +886,107 @@ export default function ContentFactoryPage() {
           status: "error",
           error:
             err instanceof Error ? err.message : "制作规划生成失败",
+        },
+      }));
+    }
+  }
+
+  async function renderLocalProject(project: Project) {
+    if (localRenders[project.id]?.status === "loading") return;
+
+    const selectedIds = selectedAssets[project.id] || [];
+    const allAssets = projectAssets[project.id] || [];
+
+    const selected = allAssets.filter(
+      (asset) => selectedIds.includes(asset.id),
+    );
+
+    const selectionError = validateAssetSelection(selected);
+
+    if (selectionError) {
+      setAssetErrors((current) => ({
+        ...current,
+        [project.id]: selectionError,
+      }));
+      return;
+    }
+
+    setLocalRenders((current) => ({
+      ...current,
+      [project.id]: { status: "loading" },
+    }));
+
+    setAssetErrors((current) => ({
+      ...current,
+      [project.id]: "",
+    }));
+
+    setNotice("");
+
+    try {
+      const response = await fetch(
+        `/api/content-factory/projects/${encodeURIComponent(project.id)}/render-local`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            paidConsent: false,
+            assetIds: selectedIds,
+            durationSeconds: project.durationSeconds,
+            aspectRatio: project.aspectRatio,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "本地视频合成失败");
+      }
+
+      const contentUrl = data.output?.contentUrl;
+
+      if (typeof contentUrl !== "string") {
+        throw new Error("服务器没有返回成片地址。");
+      }
+
+      const parsed = new URL(
+        contentUrl,
+        window.location.origin,
+      );
+
+      if (
+        parsed.origin !== window.location.origin ||
+        parsed.pathname !== "/api/media" ||
+        !parsed.searchParams.has("assetId")
+      ) {
+        throw new Error("服务器返回的成片地址无效。");
+      }
+
+      const videoUrl = `${parsed.pathname}${parsed.search}`;
+
+      setLocalRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "success",
+          videoUrl,
+        },
+      }));
+
+      await loadProjectAssets(project);
+
+      setNotice(
+        `${project.title}：本地 MP4 已生成并保存至持久化存储。`,
+      );
+    } catch (err) {
+      setLocalRenders((current) => ({
+        ...current,
+        [project.id]: {
+          status: "error",
+          error:
+            err instanceof Error ? err.message : "本地视频合成失败",
         },
       }));
     }
@@ -771,7 +1066,8 @@ export default function ContentFactoryPage() {
         ...current,
         [project.id]: {
           status: "error",
-          error: err instanceof Error ? err.message : "成片生成失败",
+          error:
+            err instanceof Error ? err.message : "成片生成失败",
         },
       }));
     }
@@ -795,6 +1091,30 @@ export default function ContentFactoryPage() {
       }
 
       setProjectAssets((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+
+      setSelectedAssets((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+
+      setLocalRenders((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+
+      setRenders((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+
+      setPlans((current) => {
         const next = { ...current };
         delete next[id];
         return next;
@@ -874,9 +1194,15 @@ export default function ContentFactoryPage() {
             AI Content Factory
           </h1>
 
-          <p style={{ color: "#667085", lineHeight: 1.65, margin: 0 }}>
+          <p
+            style={{
+              color: "#667085",
+              lineHeight: 1.65,
+              margin: 0,
+            }}
+          >
             创建商业视频项目，上传真实素材，管理制作规划与成片。
-            上传素材不会自动调用付费生成服务。
+            本地合成使用用户上传素材，不调用付费媒体生成服务。
           </p>
         </header>
 
@@ -907,7 +1233,9 @@ export default function ContentFactoryPage() {
                 style={inputStyle}
                 value={form.title}
                 maxLength={100}
-                onChange={(event) => update("title", event.target.value)}
+                onChange={(event) =>
+                  update("title", event.target.value)
+                }
                 placeholder="例如：深圳家装获客短视频"
               />
             </label>
@@ -930,7 +1258,9 @@ export default function ContentFactoryPage() {
                 style={inputStyle}
                 value={form.platform}
                 maxLength={80}
-                onChange={(event) => update("platform", event.target.value)}
+                onChange={(event) =>
+                  update("platform", event.target.value)
+                }
               />
             </label>
 
@@ -940,7 +1270,9 @@ export default function ContentFactoryPage() {
                 style={inputStyle}
                 value={form.goal}
                 maxLength={120}
-                onChange={(event) => update("goal", event.target.value)}
+                onChange={(event) =>
+                  update("goal", event.target.value)
+                }
               />
             </label>
 
@@ -967,7 +1299,9 @@ export default function ContentFactoryPage() {
                 style={inputStyle}
                 value={form.audience}
                 maxLength={300}
-                onChange={(event) => update("audience", event.target.value)}
+                onChange={(event) =>
+                  update("audience", event.target.value)
+                }
                 placeholder="例如：准备装修的业主"
               />
             </label>
@@ -978,7 +1312,9 @@ export default function ContentFactoryPage() {
                 style={inputStyle}
                 value={form.style}
                 maxLength={200}
-                onChange={(event) => update("style", event.target.value)}
+                onChange={(event) =>
+                  update("style", event.target.value)
+                }
               />
             </label>
 
@@ -1127,7 +1463,10 @@ export default function ContentFactoryPage() {
               marginBottom: 12,
             }}
           >
-            <h2 style={{ fontSize: 20, margin: 0 }}>我的项目</h2>
+            <h2 style={{ fontSize: 20, margin: 0 }}>
+              我的项目
+            </h2>
+
             <button
               onClick={() => void refresh()}
               style={buttonStyle("secondary")}
@@ -1137,7 +1476,9 @@ export default function ContentFactoryPage() {
           </div>
 
           {loading ? (
-            <p style={{ color: "#667085" }}>正在读取项目…</p>
+            <p style={{ color: "#667085" }}>
+              正在读取项目…
+            </p>
           ) : projects.length === 0 ? (
             <div
               style={{
@@ -1155,11 +1496,23 @@ export default function ContentFactoryPage() {
             <div style={{ display: "grid", gap: 12 }}>
               {projects.map((project) => {
                 const assets = projectAssets[project.id] || [];
+                const selectedIds = selectedAssets[project.id] || [];
+                const selected = assets.filter((asset) =>
+                  selectedIds.includes(asset.id),
+                );
+
                 const busy = Boolean(assetBusy[project.id]);
                 const planState = plans[project.id];
                 const renderState = renders[project.id];
+                const localRenderState = localRenders[project.id];
+
                 const scenes = getScenes(planState?.plan);
                 const warnings = getWarnings(planState?.plan);
+
+                const selectionError =
+                  selected.length > 0
+                    ? validateAssetSelection(selected)
+                    : null;
 
                 return (
                   <article
@@ -1183,6 +1536,7 @@ export default function ContentFactoryPage() {
                         <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>
                           {project.title}
                         </h3>
+
                         <p
                           style={{
                             margin: 0,
@@ -1348,14 +1702,7 @@ export default function ContentFactoryPage() {
                       {assetErrors[project.id] && (
                         <p
                           role="alert"
-                          style={{
-                            whiteSpace: "pre-wrap",
-                            color: "#b42318",
-                            background: "#fff1f0",
-                            borderRadius: 8,
-                            padding: 10,
-                            fontSize: 12,
-                          }}
+                          style={errorStyle}
                         >
                           {assetErrors[project.id]}
                         </p>
@@ -1373,6 +1720,7 @@ export default function ContentFactoryPage() {
                         <strong style={{ fontSize: 13 }}>
                           已保存素材（{assets.length}）
                         </strong>
+
                         <button
                           disabled={busy}
                           onClick={() => void loadProjectAssets(project)}
@@ -1398,60 +1746,199 @@ export default function ContentFactoryPage() {
                         </p>
                       ) : (
                         <div style={{ display: "grid", gap: 8 }}>
-                          {assets.map((asset) => (
-                            <div
-                              key={asset.id}
-                              style={{
-                                display: "flex",
-                                flexWrap: "wrap",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 8,
-                                border: "1px solid #e4e7ec",
-                                background: "#fff",
-                                borderRadius: 9,
-                                padding: 10,
-                              }}
-                            >
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <strong
-                                  style={{
-                                    display: "block",
-                                    fontSize: 13,
-                                    overflowWrap: "anywhere",
-                                  }}
-                                >
-                                  {asset.fileName}
-                                </strong>
-                                <span
-                                  style={{
-                                    color: "#667085",
-                                    fontSize: 11,
-                                  }}
-                                >
-                                  {formatAssetKind(asset.kind)} ·{" "}
-                                  {formatBytes(asset.sizeBytes)} ·{" "}
-                                  {asset.mimeType}
-                                </span>
-                              </div>
+                          {assets.map((asset) => {
+                            const checked = selectedIds.includes(asset.id);
 
-                              <button
-                                disabled={busy}
-                                onClick={() =>
-                                  void removeProjectAsset(project, asset)
-                                }
+                            return (
+                              <div
+                                key={asset.id}
                                 style={{
-                                  ...buttonStyle("danger"),
-                                  padding: "6px 10px",
-                                  fontSize: 12,
+                                  display: "flex",
+                                  flexWrap: "wrap",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: 8,
+                                  border: checked
+                                    ? "1px solid #84caff"
+                                    : "1px solid #e4e7ec",
+                                  background: checked ? "#eff8ff" : "#fff",
+                                  borderRadius: 9,
+                                  padding: 10,
                                 }}
                               >
-                                删除
-                              </button>
-                            </div>
-                          ))}
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 10,
+                                    minWidth: 0,
+                                    flex: 1,
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={
+                                      busy ||
+                                      localRenderState?.status === "loading"
+                                    }
+                                    onChange={(event) =>
+                                      toggleProjectAsset(
+                                        project,
+                                        asset,
+                                        event.target.checked,
+                                      )
+                                    }
+                                    aria-label={`选择素材 ${asset.fileName}`}
+                                    style={{
+                                      width: 18,
+                                      height: 18,
+                                      flexShrink: 0,
+                                    }}
+                                  />
+
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <strong
+                                      style={{
+                                        display: "block",
+                                        fontSize: 13,
+                                        overflowWrap: "anywhere",
+                                      }}
+                                    >
+                                      {asset.fileName}
+                                    </strong>
+
+                                    <span
+                                      style={{
+                                        color: "#667085",
+                                        fontSize: 11,
+                                      }}
+                                    >
+                                      {formatAssetKind(asset.kind)} ·{" "}
+                                      {formatBytes(asset.sizeBytes)} ·{" "}
+                                      {asset.mimeType}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  disabled={
+                                    busy ||
+                                    localRenderState?.status === "loading"
+                                  }
+                                  onClick={() =>
+                                    void removeProjectAsset(project, asset)
+                                  }
+                                  style={{
+                                    ...buttonStyle("danger"),
+                                    padding: "6px 10px",
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
+
+                      <div
+                        style={{
+                          marginTop: 12,
+                          padding: 12,
+                          borderRadius: 10,
+                          background: "#fff",
+                          border: "1px solid #e4e7ec",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            flexWrap: "wrap",
+                            gap: 8,
+                          }}
+                        >
+                          <strong style={{ fontSize: 13 }}>
+                            本地合成素材选择
+                          </strong>
+
+                          <span
+                            style={{
+                              color: "#475467",
+                              fontSize: 12,
+                            }}
+                          >
+                            已选 {selected.length} 个
+                          </span>
+                        </div>
+
+                        <p
+                          style={{
+                            color: "#667085",
+                            fontSize: 12,
+                            lineHeight: 1.6,
+                            margin: "7px 0 0",
+                          }}
+                        >
+                          至少选择一个图片或视频；配音和背景音乐均为可选项，
+                          各最多选择一个。
+                        </p>
+
+                        {selectionError && selected.length > 0 && (
+                          <p
+                            role="alert"
+                            style={{
+                              color: "#b42318",
+                              fontSize: 12,
+                              margin: "8px 0 0",
+                            }}
+                          >
+                            {selectionError}
+                          </p>
+                        )}
+
+                        <button
+                          disabled={
+                            busy ||
+                            localRenderState?.status === "loading" ||
+                            Boolean(selectionError) ||
+                            selected.length === 0
+                          }
+                          onClick={() =>
+                            void renderLocalProject(project)
+                          }
+                          style={{
+                            ...buttonStyle("success"),
+                            width: "100%",
+                            marginTop: 12,
+                            opacity:
+                              busy ||
+                              localRenderState?.status === "loading" ||
+                              Boolean(selectionError) ||
+                              selected.length === 0
+                                ? 0.55
+                                : 1,
+                          }}
+                        >
+                          {localRenderState?.status === "loading"
+                            ? "正在本地合成 MP4…"
+                            : `本地免费合成 MP4（${selected.length} 个素材）`}
+                        </button>
+
+                        <p
+                          style={{
+                            color: "#667085",
+                            fontSize: 11,
+                            lineHeight: 1.5,
+                            margin: "8px 0 0",
+                          }}
+                        >
+                          使用服务器 FFmpeg 合成用户上传素材，不调用付费图片、
+                          视频或配音生成供应商。
+                        </p>
+                      </div>
                     </section>
 
                     <div
@@ -1499,8 +1986,8 @@ export default function ContentFactoryPage() {
                           }}
                         >
                           {renderState?.status === "loading"
-                            ? "生成成片中…"
-                            : "一键生成成片"}
+                            ? "付费生成中…"
+                            : "付费 AI 生成（需确认）"}
                         </button>
 
                         <button
@@ -1549,8 +2036,9 @@ export default function ContentFactoryPage() {
                           }}
                         >
                           <p style={{ fontSize: 13, fontWeight: 650 }}>
-                            成片已生成
+                            付费成片已生成
                           </p>
+
                           <video
                             controls
                             preload="metadata"
@@ -1561,10 +2049,10 @@ export default function ContentFactoryPage() {
                               background: "#000",
                             }}
                           />
+
                           <a
                             href={renderState.videoUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                            download
                             style={{
                               display: "inline-block",
                               marginTop: 10,
@@ -1577,7 +2065,70 @@ export default function ContentFactoryPage() {
                               textDecoration: "none",
                             }}
                           >
-                            下载成片
+                            下载付费成片
+                          </a>
+                        </div>
+                      )}
+
+                    {localRenderState?.status === "loading" && (
+                      <p role="status" style={statusStyle}>
+                        正在从 R2 读取已选素材，使用服务器 FFmpeg 合成 MP4。
+                        本次不调用付费媒体生成供应商。
+                      </p>
+                    )}
+
+                    {localRenderState?.status === "error" && (
+                      <p role="alert" style={errorStyle}>
+                        {localRenderState.error || "本地合成失败"}
+                      </p>
+                    )}
+
+                    {localRenderState?.status === "success" &&
+                      localRenderState.videoUrl && (
+                        <div
+                          style={{
+                            marginTop: 14,
+                            borderTop: "1px solid #e4e7ec",
+                            paddingTop: 14,
+                          }}
+                        >
+                          <p
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 650,
+                              color: "#067647",
+                            }}
+                          >
+                            本地 MP4 合成成功
+                          </p>
+
+                          <video
+                            controls
+                            preload="metadata"
+                            src={localRenderState.videoUrl}
+                            style={{
+                              width: "100%",
+                              borderRadius: 12,
+                              background: "#000",
+                            }}
+                          />
+
+                          <a
+                            href={localRenderState.videoUrl}
+                            download
+                            style={{
+                              display: "inline-block",
+                              marginTop: 10,
+                              padding: "7px 11px",
+                              borderRadius: 10,
+                              background: "#ecfdf3",
+                              color: "#067647",
+                              fontSize: 13,
+                              fontWeight: 650,
+                              textDecoration: "none",
+                            }}
+                          >
+                            下载本地合成 MP4
                           </a>
                         </div>
                       )}
@@ -1709,71 +2260,10 @@ export default function ContentFactoryPage() {
         >
           AIOS Content Factory · User-owned media assets.
           上传素材由用户主动选择；付费媒体生成需要单独确认授权。
+          本地合成使用用户上传素材，不触发付费生成。
           项目使用本浏览器匿名会话标识归属；清除 Cookie 或更换浏览器可能无法找回原项目。
         </footer>
       </div>
     </main>
   );
-}
-
-const statusStyle: React.CSSProperties = {
-  marginTop: 14,
-  padding: 12,
-  borderRadius: 10,
-  background: "#f2f4f7",
-  color: "#475467",
-  fontSize: 13,
-};
-
-const errorStyle: React.CSSProperties = {
-  marginTop: 14,
-  padding: 12,
-  borderRadius: 10,
-  background: "#fff1f0",
-  color: "#b42318",
-  fontSize: 13,
-  whiteSpace: "pre-wrap",
-};
-
-const sceneTextStyle: React.CSSProperties = {
-  margin: "7px 0 0",
-  fontSize: 13,
-  color: "#475467",
-  lineHeight: 1.55,
-};
-
-function buttonStyle(
-  kind: "primary" | "secondary" | "danger",
-): React.CSSProperties {
-  const base: React.CSSProperties = {
-    border: 0,
-    borderRadius: 10,
-    padding: "11px 16px",
-    fontSize: 14,
-    fontWeight: 650,
-    cursor: "pointer",
-  };
-
-  if (kind === "primary") {
-    return {
-      ...base,
-      background: "#175cd3",
-      color: "#fff",
-    };
-  }
-
-  if (kind === "danger") {
-    return {
-      ...base,
-      background: "#fff",
-      color: "#b42318",
-      border: "1px solid #fecdca",
-    };
-  }
-
-  return {
-    ...base,
-    background: "#f2f4f7",
-    color: "#344054",
-  };
 }
