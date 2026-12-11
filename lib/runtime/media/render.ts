@@ -296,6 +296,17 @@ function addInputArguments(
   args: string[],
   input: ResolvedInput,
 ): void {
+  if (
+    input.asset.mimeType?.startsWith("image/")
+  ) {
+    args.push(
+      "-loop",
+      "1",
+      "-t",
+      String(Math.max(0.1, input.durationSeconds)),
+    );
+  }
+
   args.push(
     "-i",
     input.pathOrUrl,
