@@ -313,7 +313,7 @@ function encodePathSegment(value: string): string {
 }
 
 function signR2Request(
-  method: "GET" | "PUT" | "DELETE",
+  method: "GET" | "PUT" | "DELETE" | "HEAD",
   objectKey: string,
   payloadHash: string,
   contentType?: string,
@@ -389,6 +389,361 @@ function signR2Request(
   );
 
   return { url, headers };
+}
+
+interface PendingMediaUpload {
+  assetId: string;
+  ownerUserId: string;
+  projectId: string;
+  objectKey: string;
+  mimeType: string;
+  sizeBytes: number;
+  type: "image" | "video" | "voice" | "music";
+  expiresAt: number;
+}
+
+const PENDING_UPLOAD_PREFIX =
+  "aios:media:pending-upload:";
+
+const PENDING_UPLOAD_TTL_SECONDS = 15 * 60;
+
+function pendingUploadKey(assetId: string): string {
+  return `${PENDING_UPLOAD_PREFIX}${assetId}`;
+}
+
+function awsEncodeQueryValue(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (character) =>
+      `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function createPresignedPutUrl(
+  objectKey: string,
+  expiresInSeconds: number,
+): string {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const config = getR2Configuration();
+
+  if (!config) {
+    throw new Error("Durable media storage is not configured.");
+  }
+
+  const now = new Date();
+  const amzDate = now
+    .toISOString()
+    .replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const host = config.endpoint.host;
+  const basePath = config.endpoint.pathname.replace(/\/$/, "");
+  const encodedKey = objectKey
+    .split("/")
+    .map(encodePathSegment)
+    .join("/");
+
+  const canonicalUri =
+    `${basePath}/${encodePathSegment(config.bucket)}/${encodedKey}`
+      .replace(/\/{2,}/g, "/");
+
+  const credentialScope =
+    `${dateStamp}/auto/s3/aws4_request`;
+
+  const queryEntries: Array<[string, string]> = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    [
+      "X-Amz-Credential",
+      `${config.accessKeyId}/${credentialScope}`,
+    ],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expiresInSeconds)],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
+
+  const canonicalQuery = queryEntries
+    .map(
+      ([key, value]) =>
+        `${awsEncodeQueryValue(key)}=${awsEncodeQueryValue(value)}`,
+    )
+    .sort()
+    .join("&");
+
+  const canonicalRequest = [
+    "PUT",
+    canonicalUri,
+    canonicalQuery,
+    `host:${host}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256(Buffer.from(canonicalRequest)),
+  ].join("\n");
+
+  const dateKey = hmac(
+    `AWS4${config.secretAccessKey}`,
+    dateStamp,
+  );
+  const regionKey = hmac(dateKey, "auto");
+  const serviceKey = hmac(regionKey, "s3");
+  const signingKey = hmac(serviceKey, "aws4_request");
+
+  const signature = crypto
+    .createHmac("sha256", signingKey)
+    .update(stringToSign)
+    .digest("hex");
+
+  const url = new URL(config.endpoint.origin);
+  url.pathname = canonicalUri;
+  url.search =
+    `${canonicalQuery}&X-Amz-Signature=${signature}`;
+
+  return url.toString();
+}
+
+export async function createPresignedMediaUpload(input: {
+  ownerUserId: string;
+  projectId: string;
+  type: "image" | "video" | "voice" | "music";
+  mimeType: string;
+  sizeBytes: number;
+}): Promise<{
+  assetId: string;
+  uploadUrl: string;
+  headers: Record<string, string>;
+  expiresAt: number;
+}> {
+  const ownerUserId = normalizeOwnerId(input.ownerUserId);
+
+  if (
+    !/^cfp_[a-f0-9-]{36}$/.test(input.projectId) ||
+    !["image", "video", "voice", "music"].includes(input.type) ||
+    typeof input.mimeType !== "string" ||
+    input.mimeType.length > 100 ||
+    !Number.isSafeInteger(input.sizeBytes) ||
+    input.sizeBytes <= 0 ||
+    input.sizeBytes > MAX_ASSET_BYTES
+  ) {
+    throw new Error("INVALID_MEDIA_UPLOAD_REQUEST");
+  }
+
+  const status = getDurableMediaStorageStatus();
+
+  if (!status.configured) {
+    throw new Error(
+      status.reason || "Durable media storage is not configured.",
+    );
+  }
+
+  const assetId = createAssetId();
+  const objectKey =
+    `media/${ownerUserId}/${input.projectId}/${assetId}`;
+
+  const expiresAt =
+    Math.floor(Date.now() / 1000) +
+    PENDING_UPLOAD_TTL_SECONDS;
+
+  const pending: PendingMediaUpload = {
+    assetId,
+    ownerUserId,
+    projectId: input.projectId,
+    objectKey,
+    mimeType: input.mimeType,
+    sizeBytes: input.sizeBytes,
+    type: input.type,
+    expiresAt,
+  };
+
+  await storage.set(
+    pendingUploadKey(assetId),
+    pending,
+  );
+
+  try {
+    const uploadUrl = createPresignedPutUrl(
+      objectKey,
+      PENDING_UPLOAD_TTL_SECONDS,
+    );
+
+    return {
+      assetId,
+      uploadUrl,
+      headers: {
+        "Content-Type": input.mimeType,
+      },
+      expiresAt,
+    };
+  } catch (error) {
+    await storage.delete(
+      pendingUploadKey(assetId),
+    ).catch(() => undefined);
+
+    throw error;
+  }
+}
+
+async function headDurableMediaObject(
+  objectKey: string,
+): Promise<{
+  sizeBytes: number;
+  mimeType: string | null;
+}> {
+  if (!isTrustedObjectKey(objectKey)) {
+    throw new Error("Rejected untrusted media object key.");
+  }
+
+  const signed = signR2Request(
+    "HEAD",
+    objectKey,
+    sha256(""),
+  );
+
+  const response = await fetch(signed.url, {
+    method: "HEAD",
+    headers: signed.headers,
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `R2 upload verification failed with HTTP ${response.status}.`,
+    );
+  }
+
+  const sizeBytes = Number(
+    response.headers.get("content-length"),
+  );
+
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+    throw new Error("R2 object returned an invalid content length.");
+  }
+
+  return {
+    sizeBytes,
+    mimeType: response.headers.get("content-type"),
+  };
+}
+
+export async function completePresignedMediaUpload(input: {
+  ownerUserId: string;
+  projectId: string;
+  assetId: string;
+}): Promise<DurableMediaAssetRecord> {
+  const ownerUserId = normalizeOwnerId(input.ownerUserId);
+
+  if (
+    !/^cfp_[a-f0-9-]{36}$/.test(input.projectId) ||
+    !/^[a-f0-9]{32}$/.test(input.assetId)
+  ) {
+    throw new Error("INVALID_MEDIA_UPLOAD_REFERENCE");
+  }
+
+  const pending =
+    await storage.get<PendingMediaUpload>(
+      pendingUploadKey(input.assetId),
+    );
+
+  if (
+    !pending ||
+    pending.assetId !== input.assetId ||
+    pending.ownerUserId !== ownerUserId ||
+    pending.projectId !== input.projectId ||
+    pending.expiresAt <= Math.floor(Date.now() / 1000) ||
+    !isTrustedObjectKey(pending.objectKey)
+  ) {
+    throw new Error("MEDIA_UPLOAD_NOT_FOUND_OR_EXPIRED");
+  }
+
+  const head = await headDurableMediaObject(
+    pending.objectKey,
+  );
+
+  if (head.sizeBytes !== pending.sizeBytes) {
+    throw new Error("MEDIA_UPLOAD_SIZE_MISMATCH");
+  }
+
+  const storedMimeType =
+    head.mimeType?.split(";")[0].trim().toLowerCase() ?? "";
+
+  if (storedMimeType !== pending.mimeType.toLowerCase()) {
+    throw new Error("MEDIA_UPLOAD_MIME_TYPE_MISMATCH");
+  }
+
+  const record: DurableMediaAssetRecord = {
+    id: pending.assetId,
+    ownerUserId,
+    objectKey: pending.objectKey,
+    mimeType: pending.mimeType,
+    sizeBytes: pending.sizeBytes,
+    type: pending.type,
+    projectId: pending.projectId,
+    createdAt: Date.now(),
+  };
+
+  try {
+    await storage.set(
+      metadataKey(record.id),
+      record,
+    );
+
+    await storage.delete(
+      pendingUploadKey(record.id),
+    );
+
+    return record;
+  } catch (error) {
+    await storage.delete(
+      metadataKey(record.id),
+    ).catch(() => undefined);
+
+    await deleteDurableMediaObject(
+      pending.objectKey,
+    ).catch(() => undefined);
+
+    throw error;
+  }
+}
+
+export async function cancelPendingMediaUpload(input: {
+  ownerUserId: string;
+  projectId: string;
+  assetId: string;
+}): Promise<boolean> {
+  const ownerUserId = normalizeOwnerId(input.ownerUserId);
+
+  if (
+    !/^cfp_[a-f0-9-]{36}$/.test(input.projectId) ||
+    !/^[a-f0-9]{32}$/.test(input.assetId)
+  ) {
+    return false;
+  }
+
+  const key = pendingUploadKey(input.assetId);
+  const pending =
+    await storage.get<PendingMediaUpload>(key);
+
+  if (
+    !pending ||
+    pending.ownerUserId !== ownerUserId ||
+    pending.projectId !== input.projectId
+  ) {
+    return false;
+  }
+
+  await deleteDurableMediaObject(
+    pending.objectKey,
+  ).catch(() => undefined);
+
+  await storage.delete(key);
+
+  return true;
 }
 
 export function isTrustedObjectKey(objectKey: string): boolean {
