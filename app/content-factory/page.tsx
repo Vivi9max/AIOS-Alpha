@@ -767,62 +767,69 @@ export default function ContentFactoryPage() {
     asset: ProjectAsset,
     checked: boolean,
   ) {
+    const previous = selectedAssets[project.id] || [];
+
+    if (!checked) {
+      setAssetErrors((current) => ({
+        ...current,
+        [project.id]: "",
+      }));
+
+      setSelectedAssets((current) => ({
+        ...current,
+        [project.id]: (current[project.id] || []).filter(
+          (id) => id !== asset.id,
+        ),
+      }));
+
+      return;
+    }
+
+    if (previous.includes(asset.id)) {
+      return;
+    }
+
+    const selected = (projectAssets[project.id] || []).filter(
+      (item) => previous.includes(item.id),
+    );
+
+    if (
+      asset.kind === "voice" &&
+      selected.some((item) => item.kind === "voice")
+    ) {
+      setAssetErrors((current) => ({
+        ...current,
+        [project.id]: "配音最多选择一个文件，请先取消当前配音。",
+      }));
+      return;
+    }
+
+    if (
+      asset.kind === "music" &&
+      selected.some((item) => item.kind === "music")
+    ) {
+      setAssetErrors((current) => ({
+        ...current,
+        [project.id]: "背景音乐最多选择一个文件，请先取消当前音乐。",
+      }));
+      return;
+    }
+
     setAssetErrors((current) => ({
       ...current,
       [project.id]: "",
     }));
 
     setSelectedAssets((current) => {
-      const previous = current[project.id] || [];
+      const currentIds = current[project.id] || [];
 
-      if (!checked) {
-        return {
-          ...current,
-          [project.id]: previous.filter((id) => id !== asset.id),
-        };
-      }
-
-      const selected = (projectAssets[project.id] || []).filter(
-        (item) => previous.includes(item.id),
-      );
-
-      const alreadySelected = selected.some(
-        (item) => item.id === asset.id,
-      );
-
-      if (alreadySelected) return current;
-
-      if (asset.kind === "voice") {
-        const existing = selected.find(
-          (item) => item.kind === "voice",
-        );
-
-        if (existing) {
-          setAssetErrors((errors) => ({
-            ...errors,
-            [project.id]: "配音最多选择一个文件，请先取消当前配音。",
-          }));
-          return current;
-        }
-      }
-
-      if (asset.kind === "music") {
-        const existing = selected.find(
-          (item) => item.kind === "music",
-        );
-
-        if (existing) {
-          setAssetErrors((errors) => ({
-            ...errors,
-            [project.id]: "背景音乐最多选择一个文件，请先取消当前音乐。",
-          }));
-          return current;
-        }
+      if (currentIds.includes(asset.id)) {
+        return current;
       }
 
       return {
         ...current,
-        [project.id]: [...previous, asset.id],
+        [project.id]: [...currentIds, asset.id],
       };
     });
   }
