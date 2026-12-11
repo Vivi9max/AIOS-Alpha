@@ -35,7 +35,7 @@ export const runtime = "nodejs";
 const MAX_ASSET_BYTES = 250 * 1024 * 1024;
 
 type AllowedUpload = {
-  kind: ContentFactoryAssetKind;
+  kind: "image" | "video" | "voice";
   mimeType: string;
   extensions: string[];
 };
@@ -119,7 +119,9 @@ function getFileExtension(fileName: string): string {
   return fileName.slice(lastDot + 1).toLowerCase();
 }
 
-function validateUploadInput(body: Record<string, unknown>): {
+function validateUploadInput(
+  body: Record<string, unknown>,
+): {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
@@ -156,11 +158,33 @@ function validateUploadInput(body: Record<string, unknown>): {
     return null;
   }
 
+  let kind: ContentFactoryAssetKind = allowed.kind;
+
+  if (allowed.kind === "voice") {
+    if (
+      body.kind !== undefined &&
+      body.kind !== "voice" &&
+      body.kind !== "music"
+    ) {
+      return null;
+    }
+
+    kind =
+      body.kind === "music"
+        ? "music"
+        : "voice";
+  } else if (
+    body.kind !== undefined &&
+    body.kind !== allowed.kind
+  ) {
+    return null;
+  }
+
   return {
     fileName,
     mimeType: allowed.mimeType,
     sizeBytes: body.sizeBytes,
-    kind: allowed.kind,
+    kind,
   };
 }
 
@@ -204,6 +228,60 @@ function storageError(error: unknown) {
         error: "媒体存储服务尚未配置。",
       },
       503,
+    );
+  }
+
+  if (
+    message.includes("INVALID_MEDIA_UPLOAD_REQUEST") ||
+    message.includes("INVALID_MEDIA_UPLOAD_REFERENCE")
+  ) {
+    return json(
+      {
+        success: false,
+        code: "INVALID_UPLOAD",
+        error: "上传参数无效。",
+      },
+      400,
+    );
+  }
+
+  if (
+    message.includes("MEDIA_UPLOAD_NOT_FOUND_OR_EXPIRED")
+  ) {
+    return json(
+      {
+        success: false,
+        code: "UPLOAD_EXPIRED",
+        error: "上传凭证不存在或已过期，请重新上传。",
+      },
+      410,
+    );
+  }
+
+  if (
+    message.includes("MEDIA_UPLOAD_SIZE_MISMATCH") ||
+    message.includes("MEDIA_UPLOAD_MIME_TYPE_MISMATCH")
+  ) {
+    return json(
+      {
+        success: false,
+        code: "UPLOAD_VERIFICATION_FAILED",
+        error: "上传文件校验失败，请重新上传。",
+      },
+      422,
+    );
+  }
+
+  if (
+    message.includes("CONTENT_FACTORY_ASSET_LIMIT_REACHED")
+  ) {
+    return json(
+      {
+        success: false,
+        code: "ASSET_LIMIT_REACHED",
+        error: "项目素材数量已达到上限。",
+      },
+      409,
     );
   }
 
@@ -383,6 +461,22 @@ export async function POST(
         );
       }
 
+      const fileName = data.fileName
+        .replace(/[\/\\\u0000-\u001f]/g, "_")
+        .trim()
+        .slice(0, 180);
+
+      if (!fileName) {
+        return json(
+          {
+            success: false,
+            code: "INVALID_UPLOAD_REFERENCE",
+            error: "文件名无效。",
+          },
+          400,
+        );
+      }
+
       let mediaRecord;
 
       try {
@@ -408,7 +502,7 @@ export async function POST(
           {
             mediaAssetId: mediaRecord.id,
             kind: mediaRecord.type as ContentFactoryAssetKind,
-            fileName: data.fileName,
+            fileName,
             mimeType: mediaRecord.mimeType,
             sizeBytes: mediaRecord.sizeBytes,
           },
@@ -515,7 +609,10 @@ export async function DELETE(
       assetId: asset.mediaAssetId,
     });
 
-    if (!deletedMedia.success) {
+    if (
+      !deletedMedia.success &&
+      deletedMedia.code !== "MEDIA_ASSET_NOT_FOUND"
+    ) {
       return json(
         {
           success: false,
