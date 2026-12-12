@@ -1991,6 +1991,48 @@ async function executeMediaRequest(
   );
 }
 
+function resolveByteRange(
+  rangeHeader: string | null,
+  totalBytes: number,
+): { start: number; end: number } | null | false {
+  if (!rangeHeader) return null;
+
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+
+  if (!match || (!match[1] && !match[2])) return false;
+
+  let start: number;
+  let end: number;
+
+  if (!match[1]) {
+    const suffixLength = Number(match[2]);
+
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return false;
+    }
+
+    start = Math.max(0, totalBytes - suffixLength);
+    end = totalBytes - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : totalBytes - 1;
+
+    if (
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      start < 0 ||
+      start >= totalBytes ||
+      end < start
+    ) {
+      return false;
+    }
+
+    end = Math.min(end, totalBytes - 1);
+  }
+
+  return { start, end };
+}
+
 export async function GET(
   request: NextRequest,
 ) {
@@ -2054,20 +2096,50 @@ export async function GET(
       );
     }
 
-    return new NextResponse(
-      asset.body,
-      {
-        status: 200,
-        headers: {
-          "Cache-Control": "private, no-store",
-          "Content-Type": asset.contentType || "application/octet-stream",
-          "Content-Length": String(asset.size || asset.body.byteLength),
-          "Content-Disposition": "inline",
-          "X-Content-Type-Options": "nosniff",
-        },
-      },
-    );
-  }
+const totalBytes = asset.body.byteLength;
+const range = resolveByteRange(
+  request.headers.get("range"),
+  totalBytes,
+);
+
+if (range === false) {
+  return new NextResponse(null, {
+    status: 416,
+    headers: {
+      "Accept-Ranges": "bytes",
+      "Content-Range": `bytes */${totalBytes}`,
+      "Cache-Control": "private, no-store",
+    },
+  });
+}
+
+const isPartial = range !== null;
+const start = isPartial ? range.start : 0;
+const end = isPartial ? range.end : totalBytes - 1;
+const responseBody = new Uint8Array(
+  asset.body.slice(start, end + 1),
+);
+
+const download =
+  request.nextUrl.searchParams.get("download") === "1";
+
+return new NextResponse(responseBody, {
+  status: isPartial ? 206 : 200,
+  headers: {
+    "Cache-Control": "private, no-store",
+    "Content-Type": asset.contentType || "application/octet-stream",
+    "Content-Length": String(responseBody.byteLength),
+    "Content-Disposition": download
+      ? `attachment; filename="aios-${assetId}.mp4"`
+      : "inline",
+    "Accept-Ranges": "bytes",
+    ...(isPartial
+      ? { "Content-Range": `bytes ${start}-${end}/${totalBytes}` }
+      : {}),
+    "X-Content-Type-Options": "nosniff",
+  },
+});  
+}
 
   const videoId =
     request.nextUrl.searchParams.get(
