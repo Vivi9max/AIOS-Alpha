@@ -403,6 +403,12 @@ export default function ContentFactoryPage() {
   const [audioKind, setAudioKind] =
     useState<"voice" | "music">("voice");
 
+  const [transferCode, setTransferCode] = useState("");
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [issuedTransferCode, setIssuedTransferCode] = useState("");
+  const [transferNotice, setTransferNotice] = useState("");
+  const [transferError, setTransferError] = useState("");
+  
   const refresh = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -432,6 +438,107 @@ export default function ContentFactoryPage() {
     }
   }, []);
 
+  async function issueSessionTransferCode() {
+    setTransferBusy(true);
+    setTransferError("");
+    setTransferNotice("");
+    setIssuedTransferCode("");
+
+    try {
+      const response = await fetch(
+        "/api/content-factory/session-transfer",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ action: "issue" }),
+          cache: "no-store",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "迁移码生成失败。");
+      }
+
+      setIssuedTransferCode(data.code);
+      setTransferNotice(
+        "迁移码已生成，有效期 10 分钟。请立即复制并在新 Preview 兑换。",
+      );
+    } catch (err) {
+      setTransferError(
+        err instanceof Error ? err.message : "迁移码生成失败。",
+      );
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
+  async function redeemSessionTransfer() {
+    const code = transferCode.trim();
+
+    if (!code) {
+      setTransferError("请先输入原 Preview 生成的迁移码。");
+      return;
+    }
+
+    setTransferBusy(true);
+    setTransferError("");
+    setTransferNotice("");
+
+    try {
+      const response = await fetch(
+        "/api/content-factory/session-transfer",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            action: "redeem",
+            code,
+          }),
+          cache: "no-store",
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "迁移兑换失败。");
+      }
+
+      setTransferCode("");
+      setIssuedTransferCode("");
+      setTransferNotice(
+        "项目会话迁移成功，正在重新读取原项目和素材。",
+      );
+
+      await refresh();
+    } catch (err) {
+      setTransferError(
+        err instanceof Error ? err.message : "迁移兑换失败。",
+      );
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
+  async function copySessionTransferCode() {
+    if (!issuedTransferCode) return;
+
+    try {
+      await navigator.clipboard.writeText(issuedTransferCode);
+      setTransferNotice("迁移码已复制。请切换到新 Preview 页面兑换。");
+    } catch {
+      setTransferNotice(
+        "自动复制失败，请长按迁移码文本并手动复制。",
+      );
+    }
+  }
+  
   const loadProjectAssets = useCallback(
     async (project: Project) => {
       try {
@@ -1213,6 +1320,139 @@ export default function ContentFactoryPage() {
           </p>
         </header>
 
+        <section
+          style={{
+            background: "#fff",
+            border: "1px solid #d0d5dd",
+            borderRadius: 14,
+            padding: 18,
+            marginBottom: 22,
+          }}
+        >
+          <h2 style={{ fontSize: 18, margin: "0 0 8px" }}>
+            跨 Preview 项目恢复
+          </h2>
+
+          <p style={{
+            color: "#667085",
+            fontSize: 13,
+            lineHeight: 1.65,
+            margin: "0 0 14px",
+          }}>
+            在原 Preview 生成一次性迁移码，再到新 Preview 输入并兑换。
+            成功后即可恢复原项目和 R2 素材，不需要重新上传。
+            迁移码 10 分钟有效且只能使用一次。
+          </p>
+
+          <button
+            type="button"
+            disabled={transferBusy}
+            onClick={() => void issueSessionTransferCode()}
+            style={{ ...buttonStyle("primary"), width: "100%" }}
+          >
+            {transferBusy ? "处理中…" : "在当前 Preview 生成迁移码"}
+          </button>
+
+          {issuedTransferCode && (
+            <div style={{
+              marginTop: 12,
+              padding: 12,
+              borderRadius: 10,
+              border: "1px solid #d0d5dd",
+              background: "#f9fafb",
+            }}>
+              <label style={{ ...labelStyle, marginBottom: 8 }}>
+                一次性迁移码
+              </label>
+
+              <textarea
+                readOnly
+                value={issuedTransferCode}
+                rows={3}
+                style={{
+                  ...inputStyle,
+                  resize: "vertical",
+                  overflowWrap: "anywhere",
+                  fontFamily: "monospace",
+                  fontSize: 13,
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() => void copySessionTransferCode()}
+                style={{
+                  ...buttonStyle("success"),
+                  width: "100%",
+                  marginTop: 10,
+                }}
+              >
+                复制迁移码
+              </button>
+            </div>
+          )}
+
+          <div style={{
+            borderTop: "1px solid #e4e7ec",
+            marginTop: 16,
+            paddingTop: 16,
+          }}>
+            <label>
+              <span style={labelStyle}>
+                在新 Preview 兑换迁移码
+              </span>
+
+              <textarea
+                value={transferCode}
+                onChange={(event) => setTransferCode(event.target.value)}
+                rows={3}
+                maxLength={100}
+                placeholder="粘贴原 Preview 生成的迁移码"
+                style={{
+                  ...inputStyle,
+                  resize: "vertical",
+                  fontFamily: "monospace",
+                  fontSize: 13,
+                }}
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={transferBusy || !transferCode.trim()}
+              onClick={() => void redeemSessionTransfer()}
+              style={{
+                ...buttonStyle("primary"),
+                width: "100%",
+                marginTop: 10,
+                opacity: transferBusy || !transferCode.trim() ? 0.55 : 1,
+              }}
+            >
+              {transferBusy ? "正在兑换…" : "兑换迁移码并恢复项目"}
+            </button>
+          </div>
+
+          {transferNotice && (
+            <p role="status" style={{
+              color: "#067647",
+              fontSize: 13,
+              marginTop: 12,
+            }}>
+              {transferNotice}
+            </p>
+          )}
+
+          {transferError && (
+            <p role="alert" style={{
+              color: "#b42318",
+              fontSize: 13,
+              marginTop: 12,
+            }}>
+              {transferError}
+            </p>
+          )}
+        </section>
+        
         <section
           style={{
             background: "#fff",
