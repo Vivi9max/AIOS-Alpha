@@ -56,6 +56,7 @@ const PUBLIC_PATHS = [
   // C172.1 Public Customer Workspace.
   "/content-factory",
   "/api/content-factory/projects",
+  "/api/content-factory/session-transfer",
 
   // C172.1 Founder-only project overview.
   // The destination API performs its own Founder authentication.
