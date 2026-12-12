@@ -13,11 +13,11 @@ import type {
   ContentFactorySession,
 } from "./types";
 
-const COOKIE_NAME =
-  "aios_cf_session";
+const COOKIE_NAME = "aios_cf_session";
 
-const SESSION_TTL_SECONDS =
-  60 * 60 * 24 * 30;
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+
+const OWNER_ID_PATTERN = /^cf_[a-f0-9]{36}$/;
 
 function getSecret(): string {
   const secret =
@@ -33,10 +33,7 @@ function getSecret(): string {
 }
 
 function sign(value: string): string {
-  return createHmac(
-    "sha256",
-    getSecret(),
-  )
+  return createHmac("sha256", getSecret())
     .update(value)
     .digest("base64url");
 }
@@ -54,22 +51,21 @@ function safeEqual(
   );
 }
 
-export function createContentFactorySession(): {
+function createSessionForOwner(
+  ownerId: string,
+): {
   session: ContentFactorySession;
   token: string;
 } {
-  const ownerId =
-    `cf_${randomBytes(18).toString("hex")}`;
+  if (!OWNER_ID_PATTERN.test(ownerId)) {
+    throw new Error("Invalid Content Factory owner ID.");
+  }
 
   const expiresAt =
-    Math.floor(Date.now() / 1000) +
-    SESSION_TTL_SECONDS;
+    Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
 
-  const payload =
-    `${ownerId}.${expiresAt}`;
-
-  const token =
-    `${payload}.${sign(payload)}`;
+  const payload = `${ownerId}.${expiresAt}`;
+  const token = `${payload}.${sign(payload)}`;
 
   return {
     session: {
@@ -78,6 +74,32 @@ export function createContentFactorySession(): {
     },
     token,
   };
+}
+
+export function createContentFactorySession(): {
+  session: ContentFactorySession;
+  token: string;
+} {
+  const ownerId =
+    `cf_${randomBytes(18).toString("hex")}`;
+
+  return createSessionForOwner(ownerId);
+}
+
+/**
+ * Creates a new signed browser session for an existing,
+ * previously verified Content Factory owner.
+ *
+ * This function must only be called after the one-time
+ * session-transfer code has been atomically redeemed.
+ */
+export function createContentFactorySessionForOwner(
+  ownerId: string,
+): {
+  session: ContentFactorySession;
+  token: string;
+} {
+  return createSessionForOwner(ownerId);
 }
 
 export function setContentFactorySessionCookie(
@@ -89,8 +111,7 @@ export function setContentFactorySessionCookie(
     token,
     {
       httpOnly: true,
-      secure:
-        process.env.NODE_ENV === "production",
+      secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
       path: "/",
       maxAge: SESSION_TTL_SECONDS,
@@ -121,14 +142,13 @@ export function readContentFactorySession(
   ] = parts;
 
   if (
-    !/^cf_[a-f0-9]{36}$/.test(ownerId) ||
+    !OWNER_ID_PATTERN.test(ownerId) ||
     !/^\d{10,}$/.test(expiryText)
   ) {
     return null;
   }
 
-  const expiresAt =
-    Number(expiryText);
+  const expiresAt = Number(expiryText);
 
   if (
     !Number.isSafeInteger(expiresAt) ||
@@ -138,8 +158,7 @@ export function readContentFactorySession(
   }
 
   try {
-    const expected =
-      sign(`${ownerId}.${expiryText}`);
+    const expected = sign(`${ownerId}.${expiryText}`);
 
     if (!safeEqual(expected, signature)) {
       return null;
@@ -157,8 +176,7 @@ export function readContentFactorySession(
 export function assertSameOrigin(
   request: NextRequest,
 ): boolean {
-  const origin =
-    request.headers.get("origin");
+  const origin = request.headers.get("origin");
 
   if (!origin) {
     return false;
@@ -166,8 +184,7 @@ export function assertSameOrigin(
 
   try {
     return (
-      new URL(origin).origin ===
-      request.nextUrl.origin
+      new URL(origin).origin === request.nextUrl.origin
     );
   } catch {
     return false;
