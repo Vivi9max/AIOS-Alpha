@@ -2406,7 +2406,7 @@ export default function ContentFactoryPage() {
                           />
 
                           <a
-                            href={localRenderState.videoUrl}
+                            href={`${localRenderState.videoUrl}&download=1`}
                             download
                             style={{
                               display: "inline-block",
