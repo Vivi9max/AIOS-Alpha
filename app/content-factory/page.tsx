@@ -2110,6 +2110,42 @@ export default function ContentFactoryPage() {
                                       {formatBytes(asset.sizeBytes)} ·{" "}
                                       {asset.mimeType}
                                     </span>
+{asset.kind === "video" && (
+  <div style={{ marginTop: 10 }}>
+    <video
+      controls
+      playsInline
+      preload="metadata"
+      src={`/api/media?assetId=${encodeURIComponent(
+        asset.mediaAssetId,
+      )}`}
+      style={{
+        display: "block",
+        width: "100%",
+        maxWidth: 360,
+        maxHeight: 480,
+        borderRadius: 10,
+        background: "#000",
+      }}
+    />
+
+    <a
+      href={`/api/media?assetId=${encodeURIComponent(
+        asset.mediaAssetId,
+      )}&download=1`}
+      download
+      style={{
+        display: "inline-block",
+        marginTop: 8,
+        color: "#175cd3",
+        fontSize: 12,
+        fontWeight: 650,
+      }}
+    >
+      下载原始视频
+    </a>
+  </div>
+)}
                                   </div>
                                 </div>
 
