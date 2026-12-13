@@ -10,18 +10,12 @@ import {
   redisStorage,
 } from "./redis";
 
-const DEFAULT_WORKSPACE_ID =
-  "default";
+const DEFAULT_WORKSPACE_ID = "default";
 
-function hasRedisConfiguration():
-  boolean {
+function hasRedisConfiguration(): boolean {
   return Boolean(
-    process.env
-      .UPSTASH_REDIS_REST_URL
-      ?.trim() &&
-    process.env
-      .UPSTASH_REDIS_REST_TOKEN
-      ?.trim()
+    process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
   );
 }
 
@@ -32,71 +26,39 @@ function sanitizeWorkspaceId(
     value
       ?.trim()
       .toLowerCase()
-      .replace(
-        /[^a-z0-9_-]+/g,
-        "-"
-      )
-      .replace(
-        /^[-_]+|[-_]+$/g,
-        ""
-      )
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[-_]+|[-_]+$/g, "")
       .slice(0, 64);
 
-  return (
-    cleaned ||
-    DEFAULT_WORKSPACE_ID
-  );
+  return cleaned || DEFAULT_WORKSPACE_ID;
 }
 
-const workspaceId =
-  sanitizeWorkspaceId(
-    process.env
-      .AIOS_WORKSPACE_ID
-  );
+const workspaceId = sanitizeWorkspaceId(
+  process.env.AIOS_WORKSPACE_ID
+);
 
-const baseStorage:
-  StorageAdapter =
+const baseStorage: StorageAdapter =
   hasRedisConfiguration()
     ? redisStorage
     : memoryStorage;
 
-function namespaceKey(
-  key: string
-): string {
-  const defaultPrefix =
-    "aios:default:";
+function namespaceKey(key: string): string {
+  const defaultPrefix = "aios:default:";
 
-  /*
-   * 默认 Workspace 必须继续使用旧 Key，
-   * 确保 C90-C98 已保存的数据不会迁移或丢失。
-   */
-  if (
-    workspaceId ===
-    DEFAULT_WORKSPACE_ID
-  ) {
+  if (workspaceId === DEFAULT_WORKSPACE_ID) {
     return key;
   }
 
-  if (
-    key.startsWith(
-      defaultPrefix
-    )
-  ) {
+  if (key.startsWith(defaultPrefix)) {
     return [
       "aios:",
       workspaceId,
       ":",
-      key.slice(
-        defaultPrefix.length
-      ),
+      key.slice(defaultPrefix.length),
     ].join("");
   }
 
-  if (
-    key.startsWith(
-      "aios:"
-    )
-  ) {
+  if (key.startsWith("aios:")) {
     return [
       "aios:",
       workspaceId,
@@ -113,25 +75,30 @@ function namespaceKey(
   ].join("");
 }
 
-export const storage:
-  StorageAdapter = {
-  mode:
-    baseStorage.mode,
+export const storage: StorageAdapter = {
+  mode: baseStorage.mode,
 
   async get<T>(
     key: string
   ): Promise<T | null> {
-    return baseStorage.get<T>(
-      namespaceKey(key)
-    );
+    return baseStorage.get<T>(namespaceKey(key));
   },
 
   async set<T>(
     key: string,
     value: T
   ): Promise<void> {
-    await baseStorage.set(
+    await baseStorage.set(namespaceKey(key), value);
+  },
+
+  async compareAndSetRevision<T>(
+    key: string,
+    expectedRevision: number,
+    value: T
+  ): Promise<boolean> {
+    return baseStorage.compareAndSetRevision(
       namespaceKey(key),
+      expectedRevision,
       value
     );
   },
@@ -139,9 +106,7 @@ export const storage:
   async delete(
     key: string
   ): Promise<void> {
-    await baseStorage.delete(
-      namespaceKey(key)
-    );
+    await baseStorage.delete(namespaceKey(key));
   },
 
   async health() {
@@ -153,8 +118,7 @@ export function getStorageMode() {
   return storage.mode;
 }
 
-export function getWorkspaceId():
-  string {
+export function getWorkspaceId(): string {
   return workspaceId;
 }
 
