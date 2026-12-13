@@ -69,6 +69,43 @@ function handleError(error: unknown) {
     }, 422);
   }
 
+  if (message === "COMPOSITION_REVISION_CONFLICT") {
+    return json({
+      success: false,
+      code: "COMPOSITION_REVISION_CONFLICT",
+      error: "Composition 已被其他请求更新，请重新读取后再保存。",
+    }, 409);
+  }
+
+  if (
+    message === "COMPOSITION_RECORD_CORRUPTED" ||
+    message === "STORAGE_REVISION_RECORD_CORRUPTED"
+  ) {
+    return json({
+      success: false,
+      code: "COMPOSITION_RECORD_CORRUPTED",
+      error: "已保存的 Composition 数据损坏，系统拒绝覆盖。",
+    }, 500);
+  }
+
+  if (message === "COMPOSITION_OWNERSHIP_MISMATCH") {
+    return json({
+      success: false,
+      code: "COMPOSITION_OWNERSHIP_MISMATCH",
+      error: "Composition 所有权校验失败。",
+    }, 404);
+  }
+
+  if (
+    message === "COMPOSITION_PERSISTENCE_VERIFICATION_FAILED"
+  ) {
+    return json({
+      success: false,
+      code: "COMPOSITION_PERSISTENCE_VERIFICATION_FAILED",
+      error: "保存后完整性校验失败。",
+    }, 503);
+  }
+
   if (message.includes("CONTENT_FACTORY_REQUIRES_REDIS")) {
     return json({
       success: false,
