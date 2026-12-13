@@ -94,8 +94,8 @@ export interface ContentFactoryComposition
   updatedAt: number;
 }
 
-export interface ContentFactoryCompositionInput
-  extends ContentFactoryCompositionConfig {}
+export type ContentFactoryCompositionInput =
+  ContentFactoryCompositionConfig;
 
 export interface ContentFactoryCompositionValidationResult {
   valid: boolean;
