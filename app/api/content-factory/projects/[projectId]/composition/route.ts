@@ -77,10 +77,10 @@ function handleError(error: unknown) {
     }, 409);
   }
 
-  if (
-    message === "COMPOSITION_RECORD_CORRUPTED" ||
-    message === "STORAGE_REVISION_RECORD_CORRUPTED"
-  ) {
+　if (
+    message.includes("COMPOSITION_RECORD_CORRUPTED") ||
+    message.includes("STORAGE_REVISION_RECORD_CORRUPTED")
+　) {
     return json({
       success: false,
       code: "COMPOSITION_RECORD_CORRUPTED",
