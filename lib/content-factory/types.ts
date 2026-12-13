@@ -97,6 +97,9 @@ export interface ContentFactoryComposition
 export type ContentFactoryCompositionInput =
   ContentFactoryCompositionConfig;
 
+export type ContentFactoryCompositionConfigInput =
+  ContentFactoryCompositionConfig;
+
 export interface ContentFactoryCompositionValidationResult {
   valid: boolean;
   errors: string[];
