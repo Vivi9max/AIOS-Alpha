@@ -98,7 +98,15 @@ export function proxy(
   const pathname =
     request.nextUrl.pathname;
 
+  // C176: Allow authenticated media asset delivery.
+  // The media API performs its own session and ownership checks.
+  const isContentFactoryMediaRead =
+    pathname === "/api/media" &&
+    request.method === "GET" &&
+    request.nextUrl.searchParams.has("assetId");
+
   if (
+    isContentFactoryMediaRead ||
     isPublicPath(pathname) ||
     isPublicAsset(pathname)
   ) {
