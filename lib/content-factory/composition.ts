@@ -7,20 +7,9 @@ import { listProjectAssets } from "./assets";
 
 import type { ContentFactoryAsset } from "./assets";
 
-export type CompositionFit =
-  | "cover"
-  | "contain"
-  | "original";
-
-export type CompositionTransition =
-  | "cut"
-  | "fade"
-  | "dissolve";
-
-export type CompositionPosition =
-  | "top"
-  | "center"
-  | "bottom";
+export type CompositionFit = "cover" | "contain" | "original";
+export type CompositionTransition = "cut" | "fade" | "dissolve";
+export type CompositionPosition = "top" | "center" | "bottom";
 
 export interface ContentFactoryScene {
   id: string;
@@ -72,42 +61,33 @@ export interface ContentFactoryComposition
   updatedAt: number;
 }
 
-const KEY_PREFIX =
-  "aios:content-factory:composition:";
-
+const KEY_PREFIX = "aios:content-factory:composition:";
 const MAX_SCENES = 50;
 const MAX_SUBTITLES = 100;
 const MAX_AUDIO_TRACKS = 10;
 const MAX_TOTAL_DURATION = 600;
 
+const FIT_VALUES: readonly string[] = ["cover", "contain", "original"];
+const TRANSITION_VALUES: readonly string[] = ["cut", "fade", "dissolve"];
+const POSITION_VALUES: readonly string[] = ["top", "center", "bottom"];
+const AUDIO_KIND_VALUES: readonly string[] = ["voice", "music"];
+const ASPECT_VALUES: readonly string[] = ["9:16", "16:9", "1:1"];
+const FPS_VALUES: readonly number[] = [24, 25, 30];
+
 function compositionKey(projectId: string): string {
   return `${KEY_PREFIX}${projectId}`;
 }
 
-function isRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  return (
-    Boolean(value) &&
-    typeof value === "object" &&
-    !Array.isArray(value)
-  );
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function isId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^[a-zA-Z0-9_-]{1,80}$/.test(value)
-  );
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 }
 
-function isFiniteNumber(
-  value: unknown,
-): value is number {
-  return (
-    typeof value === "number" &&
-    Number.isFinite(value)
-  );
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 async function assertOwnedProject(
@@ -139,11 +119,14 @@ function parseScene(value: unknown): ContentFactoryScene | null {
     !isFiniteNumber(durationSeconds) ||
     durationSeconds < 1 ||
     durationSeconds > 120 ||
-    !["cover", "contain", "original"].includes(String(fit)) ||
-    !["cut", "fade", "dissolve"].includes(String(transition)) ||
+    typeof fit !== "string" ||
+    !FIT_VALUES.includes(fit) ||
+    typeof transition !== "string" ||
+    !TRANSITION_VALUES.includes(transition) ||
     !isFiniteNumber(transitionDurationSeconds) ||
     transitionDurationSeconds < 0 ||
     transitionDurationSeconds > 5 ||
+    transitionDurationSeconds > durationSeconds ||
     (transition === "cut" && transitionDurationSeconds !== 0)
   ) {
     return null;
@@ -159,9 +142,7 @@ function parseScene(value: unknown): ContentFactoryScene | null {
   };
 }
 
-function parseSubtitle(
-  value: unknown,
-): ContentFactorySubtitle | null {
+function parseSubtitle(value: unknown): ContentFactorySubtitle | null {
   if (!isRecord(value)) return null;
 
   const {
@@ -188,7 +169,8 @@ function parseSubtitle(
     fontSize > 120 ||
     typeof color !== "string" ||
     !/^#[0-9a-fA-F]{6}$/.test(color) ||
-    !["top", "center", "bottom"].includes(String(position))
+    typeof position !== "string" ||
+    !POSITION_VALUES.includes(position)
   ) {
     return null;
   }
@@ -204,9 +186,7 @@ function parseSubtitle(
   };
 }
 
-function parseAudioTrack(
-  value: unknown,
-): ContentFactoryAudioTrack | null {
+function parseAudioTrack(value: unknown): ContentFactoryAudioTrack | null {
   if (!isRecord(value)) return null;
 
   const {
@@ -224,7 +204,8 @@ function parseAudioTrack(
   if (
     !isId(id) ||
     !isId(assetId) ||
-    !["voice", "music"].includes(String(kind)) ||
+    typeof kind !== "string" ||
+    !AUDIO_KIND_VALUES.includes(kind) ||
     !isFiniteNumber(volume) ||
     volume < 0 ||
     volume > 1 ||
@@ -269,10 +250,10 @@ export function parseCompositionConfig(
 
   if (
     value.schemaVersion !== 1 ||
-    !["9:16", "16:9", "1:1"].includes(
-      String(value.aspectRatio),
-    ) ||
-    ![24, 25, 30].includes(Number(value.fps)) ||
+    typeof value.aspectRatio !== "string" ||
+    !ASPECT_VALUES.includes(value.aspectRatio) ||
+    typeof value.fps !== "number" ||
+    !FPS_VALUES.includes(value.fps) ||
     !Array.isArray(value.scenes) ||
     !Array.isArray(value.subtitles) ||
     !Array.isArray(value.audioTracks) ||
@@ -300,38 +281,100 @@ export function parseCompositionConfig(
   const parsedSubtitles = subtitles as ContentFactorySubtitle[];
   const parsedAudio = audioTracks as ContentFactoryAudioTrack[];
 
+  const allIds = [
+    ...parsedScenes.map((item) => item.id),
+    ...parsedSubtitles.map((item) => item.id),
+    ...parsedAudio.map((item) => item.id),
+  ];
+
+  if (new Set(allIds).size !== allIds.length) {
+    return null;
+  }
+
   const totalDuration = parsedScenes.reduce(
     (sum, scene) => sum + scene.durationSeconds,
     0,
   );
 
-  if (totalDuration > MAX_TOTAL_DURATION) {
+  if (
+    !Number.isFinite(totalDuration) ||
+    totalDuration > MAX_TOTAL_DURATION
+  ) {
     return null;
   }
 
   if (
-    parsedSubtitles.some(
-      (item) => item.endSeconds > totalDuration,
-    ) ||
-    parsedAudio.some(
-      (item) =>
-        item.startSeconds +
-          (item.trimEndSeconds === null
-            ? 0
-            : item.trimEndSeconds - item.trimStartSeconds) >
-        totalDuration + 600,
-    )
+    parsedSubtitles.some((item) => item.endSeconds > totalDuration)
   ) {
     return null;
+  }
+
+  for (const track of parsedAudio) {
+    if (track.startSeconds >= totalDuration) {
+      return null;
+    }
+
+    const effectiveDuration =
+      track.trimEndSeconds === null
+        ? totalDuration - track.startSeconds
+        : track.trimEndSeconds - track.trimStartSeconds;
+
+    const effectiveEnd = track.startSeconds + effectiveDuration;
+
+    if (
+      !Number.isFinite(effectiveDuration) ||
+      effectiveDuration <= 0 ||
+      effectiveEnd > totalDuration ||
+      track.fadeInSeconds + track.fadeOutSeconds > effectiveDuration
+    ) {
+      return null;
+    }
   }
 
   return {
     schemaVersion: 1,
     aspectRatio: value.aspectRatio as "9:16" | "16:9" | "1:1",
-    fps: Number(value.fps) as 24 | 25 | 30,
+    fps: value.fps as 24 | 25 | 30,
     scenes: parsedScenes,
     subtitles: parsedSubtitles,
     audioTracks: parsedAudio,
+  };
+}
+
+function parseStoredComposition(
+  value: unknown,
+): ContentFactoryComposition {
+  if (!isRecord(value)) {
+    throw new Error("COMPOSITION_RECORD_CORRUPTED");
+  }
+
+  const config = parseCompositionConfig(value);
+
+  if (
+    !config ||
+    !isId(value.id) ||
+    typeof value.projectId !== "string" ||
+    !value.projectId ||
+    typeof value.ownerId !== "string" ||
+    !value.ownerId ||
+    !Number.isSafeInteger(value.revision) ||
+    (value.revision as number) < 1 ||
+    !isFiniteNumber(value.createdAt) ||
+    value.createdAt <= 0 ||
+    !isFiniteNumber(value.updatedAt) ||
+    value.updatedAt <= 0
+  ) {
+    throw new Error("COMPOSITION_RECORD_CORRUPTED");
+  }
+
+  return {
+    ...config,
+    id: value.id,
+    projectId: value.projectId,
+    ownerId: value.ownerId,
+    revision: value.revision as number,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
   };
 }
 
@@ -339,17 +382,12 @@ function validateAssetReferences(
   config: ContentFactoryCompositionConfig,
   assets: ContentFactoryAsset[],
 ): void {
-  const assetMap = new Map(
-    assets.map((asset) => [asset.id, asset]),
-  );
+  const assetMap = new Map(assets.map((asset) => [asset.id, asset]));
 
   for (const scene of config.scenes) {
     const asset = assetMap.get(scene.assetId);
 
-    if (
-      !asset ||
-      (asset.kind !== "image" && asset.kind !== "video")
-    ) {
+    if (!asset || (asset.kind !== "image" && asset.kind !== "video")) {
       throw new Error("COMPOSITION_SCENE_ASSET_INVALID");
     }
   }
@@ -369,18 +407,19 @@ export async function getOwnerComposition(
 ): Promise<ContentFactoryComposition | null> {
   await assertOwnedProject(ownerId, projectId);
 
-  const composition =
-    await storage.get<ContentFactoryComposition>(
-      compositionKey(projectId),
-    );
+  const stored = await storage.get<unknown>(compositionKey(projectId));
+
+  if (stored === null) {
+    return null;
+  }
+
+  const composition = parseStoredComposition(stored);
 
   if (
-    !composition ||
     composition.ownerId !== ownerId ||
-    composition.projectId !== projectId ||
-    composition.schemaVersion !== 1
+    composition.projectId !== projectId
   ) {
-    return null;
+    throw new Error("COMPOSITION_OWNERSHIP_MISMATCH");
   }
 
   return composition;
@@ -400,20 +439,17 @@ export async function saveOwnerComposition(
   }
 
   const assets = await listProjectAssets(ownerId, projectId);
-
   validateAssetReferences(config, assets);
 
   const key = compositionKey(projectId);
+  const stored = await storage.get<unknown>(key);
 
   const previous =
-    await storage.get<ContentFactoryComposition>(key);
+    stored === null ? null : parseStoredComposition(stored);
 
   if (
     previous &&
-    (
-      previous.ownerId !== ownerId ||
-      previous.projectId !== projectId
-    )
+    (previous.ownerId !== ownerId || previous.projectId !== projectId)
   ) {
     throw new Error("COMPOSITION_OWNERSHIP_MISMATCH");
   }
@@ -430,17 +466,31 @@ export async function saveOwnerComposition(
     updatedAt: now,
   };
 
-  await storage.set(key, composition);
+  const saved = await storage.compareAndSetRevision(
+    key,
+    previous?.revision ?? 0,
+    composition,
+  );
 
-  const verified =
-    await storage.get<ContentFactoryComposition>(key);
+  if (!saved) {
+    throw new Error("COMPOSITION_REVISION_CONFLICT");
+  }
+
+  const verifiedRaw = await storage.get<unknown>(key);
+
+  if (verifiedRaw === null) {
+    throw new Error("COMPOSITION_PERSISTENCE_VERIFICATION_FAILED");
+  }
+
+  const verified = parseStoredComposition(verifiedRaw);
 
   if (
-    !verified ||
-    verified.id !== composition.id ||
-    verified.ownerId !== ownerId ||
-    verified.revision !== composition.revision
+    verified.revision > composition.revision
   ) {
+    throw new Error("COMPOSITION_REVISION_CONFLICT");
+  }
+
+  if (JSON.stringify(verified) !== JSON.stringify(composition)) {
     throw new Error("COMPOSITION_PERSISTENCE_VERIFICATION_FAILED");
   }
 
