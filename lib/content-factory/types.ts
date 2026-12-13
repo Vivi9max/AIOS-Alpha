@@ -39,3 +39,66 @@ export interface ContentFactorySession {
   ownerId: string;
   expiresAt: number;
 }
+
+export type ContentFactorySceneType =
+  | "image"
+  | "video";
+
+export type ContentFactoryCropMode =
+  | "cover"
+  | "contain";
+
+export type ContentFactoryTransitionType =
+  | "none"
+  | "fade"
+  | "slide-left"
+  | "slide-right";
+
+export interface ContentFactoryScene {
+  id: string;
+  type: ContentFactorySceneType;
+  assetId: string;
+  durationSeconds: number;
+  cropMode: ContentFactoryCropMode;
+  transition: ContentFactoryTransitionType;
+  order: number;
+}
+
+export interface ContentFactorySubtitleTrack {
+  id: string;
+  label: string;
+  language: ContentFactoryLanguage;
+  enabled: boolean;
+  content: string;
+}
+
+export interface ContentFactoryAudioConfig {
+  enabled: boolean;
+  assetId: string | null;
+  volume: number;
+  loop: boolean;
+}
+
+export interface ContentFactoryCompositionConfig {
+  scenes: ContentFactoryScene[];
+  subtitles: ContentFactorySubtitleTrack[];
+  audio: ContentFactoryAudioConfig;
+}
+
+export interface ContentFactoryComposition
+  extends ContentFactoryCompositionConfig {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ContentFactoryCompositionInput
+  extends ContentFactoryCompositionConfig {}
+
+export interface ContentFactoryCompositionValidationResult {
+  valid: boolean;
+  errors: string[];
+  totalDurationSeconds: number;
+}

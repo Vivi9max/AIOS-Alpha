@@ -10,6 +10,7 @@ import {
 } from "@/lib/server-storage";
 
 import type {
+  ContentFactoryComposition,
   ContentFactoryProject,
   ContentFactoryProjectInput,
   ContentFactoryProjectStatus,
@@ -272,6 +273,66 @@ export async function createProject(
   }
 
   return project;
+}
+
+export async function getOwnerProject(
+  ownerId: string,
+  projectId: string,
+): Promise<ContentFactoryProject | null> {
+  await assertRedisReady();
+
+  if (!validProjectId(projectId)) {
+    return null;
+  }
+
+  const project =
+    await storage.get<ContentFactoryProject>(
+      projectKey(projectId),
+    );
+
+  if (
+    !project ||
+    project.ownerId !== ownerId
+  ) {
+    return null;
+  }
+
+  return project;
+}
+
+export async function updateOwnerProjectComposition(
+  ownerId: string,
+  projectId: string,
+  composition: ContentFactoryComposition,
+): Promise<ContentFactoryProject | null> {
+  await assertRedisReady();
+
+  if (!validProjectId(projectId)) {
+    return null;
+  }
+
+  const key =
+    projectKey(projectId);
+
+  const project =
+    await storage.get<ContentFactoryProject>(key);
+
+  if (
+    !project ||
+    project.ownerId !== ownerId
+  ) {
+    return null;
+  }
+
+  const updated: ContentFactoryProject = {
+    ...project,
+    composition,
+    updatedAt: Date.now(),
+  };
+
+  await storage.set(key, updated);
+
+  return updated;
 }
 
 export async function listOwnerProjects(

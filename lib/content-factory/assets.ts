@@ -229,6 +229,14 @@ export async function listProjectAssets(
     );
 }
 
+export async function getProjectAssetById(
+  ownerId: string,
+  projectId: string,
+  assetId: string,
+): Promise<ContentFactoryAsset | null> {
+  return getProjectAsset(ownerId, projectId, assetId);
+}
+
 export async function getProjectAsset(
   ownerId: string,
   projectId: string,
