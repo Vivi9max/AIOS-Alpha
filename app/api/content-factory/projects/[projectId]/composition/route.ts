@@ -50,6 +50,14 @@ function handleError(error: unknown) {
     }, 404);
   }
 
+  if (message === "INVALID_COMPOSITION_REVISION") {
+    return json({
+      success: false,
+      code: "INVALID_COMPOSITION_REVISION",
+      error: "expectedRevision 必须是小于 Number.MAX_SAFE_INTEGER 的非负安全整数。",
+    }, 400);
+  }
+
   if (message === "INVALID_COMPOSITION_CONFIG") {
     return json({
       success: false,
@@ -192,11 +200,50 @@ export async function PUT(
     }, 400);
   }
 
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    return json({
+      success: false,
+      code: "INVALID_COMPOSITION_PAYLOAD",
+      error: "请求体必须是包含 expectedRevision 和 config 的对象。",
+    }, 400);
+  }
+
+  const payload = body as {
+    expectedRevision?: unknown;
+    config?: unknown;
+  };
+
+  if (
+    typeof payload.expectedRevision !== "number" ||
+    !Number.isSafeInteger(payload.expectedRevision) ||
+    payload.expectedRevision < 0 ||
+    payload.expectedRevision >= Number.MAX_SAFE_INTEGER
+  ) {
+    return json({
+      success: false,
+      code: "INVALID_COMPOSITION_REVISION",
+      error: "expectedRevision 必须是小于 Number.MAX_SAFE_INTEGER 的非负安全整数。",
+    }, 400);
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(payload, "config")) {
+    return json({
+      success: false,
+      code: "INVALID_COMPOSITION_PAYLOAD",
+      error: "请求体缺少 config。",
+    }, 400);
+  }
+
   try {
     const composition = await saveOwnerComposition(
       session.ownerId,
       projectId,
-      body,
+      payload.expectedRevision,
+      payload.config,
     );
 
     return json({
