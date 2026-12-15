@@ -478,7 +478,7 @@ try {
     "INVALID_EXPECTED_REVISION",
   );
 
-  pass("Redis adapter mock: create, update, stale rejection, concurrency and corruption");
+  pass("Redis adapter mock: create, update, competing stale writes and corruption");
 } finally {
   globalThis.fetch = originalFetch;
 }
