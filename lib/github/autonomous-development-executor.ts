@@ -586,7 +586,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
         repository:
           ALLOWED_REPOSITORY,
         branch:
-          ALLOWED_BRANCH,
+          targetBranch,
         path,
         readbackVerified:
           false,
