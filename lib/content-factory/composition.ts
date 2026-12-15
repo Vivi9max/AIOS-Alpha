@@ -428,9 +428,18 @@ export async function getOwnerComposition(
 export async function saveOwnerComposition(
   ownerId: string,
   projectId: string,
+  expectedRevision: number,
   input: unknown,
 ): Promise<ContentFactoryComposition> {
   await assertOwnedProject(ownerId, projectId);
+
+  if (
+    !Number.isSafeInteger(expectedRevision) ||
+    expectedRevision < 0 ||
+    expectedRevision >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw new Error("INVALID_COMPOSITION_REVISION");
+  }
 
   const config = parseCompositionConfig(input);
 
@@ -454,6 +463,12 @@ export async function saveOwnerComposition(
     throw new Error("COMPOSITION_OWNERSHIP_MISMATCH");
   }
 
+  const currentRevision = previous?.revision ?? 0;
+
+  if (currentRevision !== expectedRevision) {
+    throw new Error("COMPOSITION_REVISION_CONFLICT");
+  }
+
   const now = Date.now();
 
   const composition: ContentFactoryComposition = {
@@ -461,14 +476,14 @@ export async function saveOwnerComposition(
     id: previous?.id ?? `cfc_${randomUUID()}`,
     projectId,
     ownerId,
-    revision: (previous?.revision ?? 0) + 1,
+    revision: expectedRevision + 1,
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   };
 
   const saved = await storage.compareAndSetRevision(
     key,
-    previous?.revision ?? 0,
+    expectedRevision,
     composition,
   );
 
