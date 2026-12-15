@@ -10,6 +10,12 @@ export interface StorageAdapter {
     value: T
   ): Promise<void>;
 
+  compareAndSetRevision<T>(
+    key: string,
+    expectedRevision: number,
+    value: T
+  ): Promise<boolean>;
+
   delete(
     key: string
   ): Promise<void>;

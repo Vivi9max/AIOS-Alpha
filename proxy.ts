@@ -56,6 +56,7 @@ const PUBLIC_PATHS = [
   // C172.1 Public Customer Workspace.
   "/content-factory",
   "/api/content-factory/projects",
+  "/api/content-factory/session-transfer",
 
   // C172.1 Founder-only project overview.
   // The destination API performs its own Founder authentication.
@@ -97,7 +98,15 @@ export function proxy(
   const pathname =
     request.nextUrl.pathname;
 
+  // C176: Allow authenticated media asset delivery.
+  // The media API performs its own session and ownership checks.
+  const isContentFactoryMediaRead =
+    pathname === "/api/media" &&
+    request.method === "GET" &&
+    request.nextUrl.searchParams.has("assetId");
+
   if (
+    isContentFactoryMediaRead ||
     isPublicPath(pathname) ||
     isPublicAsset(pathname)
   ) {

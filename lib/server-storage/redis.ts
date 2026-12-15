@@ -251,6 +251,35 @@ async function executeRedis<T>(
   return data.result as T;
 }
 
+/**
+ * Atomically compare the stored revision and write a new record.
+ *
+ * expectedRevision = 0:
+ *   The key must not exist.
+ *
+ * expectedRevision >= 1:
+ *   The stored record must contain the exact revision.
+ *
+ * Invalid or corrupted stored revision records are rejected.
+ */
+const COMPARE_AND_SET_REVISION_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "local expected = tonumber(ARGV[1])",
+  "if not expected or expected < 0 or expected ~= math.floor(expected) then return redis.error_reply('INVALID_EXPECTED_REVISION') end",
+  "if not raw then",
+  "  if expected ~= 0 then return 0 end",
+  "  redis.call('SET', KEYS[1], ARGV[2])",
+  "  return 1",
+  "end",
+  "local ok, record = pcall(cjson.decode, raw)",
+  "if not ok or type(record) ~= 'table' then return redis.error_reply('STORAGE_REVISION_RECORD_CORRUPTED') end",
+  "local revision = record.revision",
+  "if type(revision) ~= 'number' or revision < 1 or revision ~= math.floor(revision) then return redis.error_reply('STORAGE_REVISION_RECORD_CORRUPTED') end",
+  "if revision ~= expected then return 0 end",
+  "redis.call('SET', KEYS[1], ARGV[2])",
+  "return 1",
+].join("\n");
+
 export interface AtomicMarketResearchUsageResult {
   month: string;
   count: number;
@@ -270,17 +299,6 @@ const RESERVE_MARKET_RESEARCH_SCRIPT = [
   "record.reserved = true",
   "redis.call('SET', KEYS[1], cjson.encode({month=record.month, count=record.count, updatedAt=record.updatedAt}))",
   "return cjson.encode(record)",
-].join("\n");
-
-const RELEASE_MARKET_RESEARCH_SCRIPT = [
-  "local raw = redis.call('GET', KEYS[1])",
-  "if not raw then return '0' end",
-  "local ok, record = pcall(cjson.decode, raw)",
-  "if not ok or type(record) ~= 'table' or record.month ~= ARGV[1] or type(record.count) ~= 'number' then return '0' end",
-  "record.count = math.max(0, math.floor(record.count) - 1)",
-  "record.updatedAt = tonumber(ARGV[2])",
-  "redis.call('SET', KEYS[1], cjson.encode(record))",
-  "return '1'",
 ].join("\n");
 
 export async function reserveMarketResearchUsageAtomic(
@@ -327,6 +345,17 @@ export async function reserveMarketResearchUsageAtomic(
     reserved: parsed.reserved,
   };
 }
+
+const RELEASE_MARKET_RESEARCH_SCRIPT = [
+  "local raw = redis.call('GET', KEYS[1])",
+  "if not raw then return '0' end",
+  "local ok, record = pcall(cjson.decode, raw)",
+  "if not ok or type(record) ~= 'table' or record.month ~= ARGV[1] or type(record.count) ~= 'number' then return '0' end",
+  "record.count = math.max(0, math.floor(record.count) - 1)",
+  "record.updatedAt = tonumber(ARGV[2])",
+  "redis.call('SET', KEYS[1], cjson.encode(record))",
+  "return '1'",
+].join("\n");
 
 export async function releaseMarketResearchUsageAtomic(
   key: string,
@@ -439,6 +468,41 @@ export const redisStorage: StorageAdapter = {
       key,
       JSON.stringify(value),
     ]);
+  },
+
+  async compareAndSetRevision<T>(
+    key: string,
+    expectedRevision: number,
+    value: T,
+  ): Promise<boolean> {
+    if (
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0
+    ) {
+      throw new Error("INVALID_EXPECTED_REVISION");
+    }
+
+    const result =
+      await executeRedis<number>([
+        "EVAL",
+        COMPARE_AND_SET_REVISION_SCRIPT,
+        "1",
+        key,
+        String(expectedRevision),
+        JSON.stringify(value),
+      ]);
+
+    if (result === 1) {
+      return true;
+    }
+
+    if (result === 0) {
+      return false;
+    }
+
+    throw new Error(
+      "REDIS_INVALID_COMPARE_AND_SET_RESULT",
+    );
   },
 
   async delete(key: string): Promise<void> {
