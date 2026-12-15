@@ -50,6 +50,9 @@ export type AutonomousDevelopmentTask = {
   objective: string;
   repository: string;
   branch: string;
+  targetBranch?: string;
+  startingCommitSha?: string;
+  actualBranch?: string;
   targetPaths: string[];
   status: AutonomousDevelopmentTaskStatus;
   phase: AutonomousDevelopmentTaskPhase;
@@ -385,6 +388,21 @@ function normalizeTask(
 
       branch:
         candidate.branch,
+
+      targetBranch:
+        typeof candidate.targetBranch === "string"
+          ? candidate.targetBranch
+          : undefined,
+
+      startingCommitSha:
+        typeof candidate.startingCommitSha === "string"
+          ? candidate.startingCommitSha
+          : undefined,
+
+      actualBranch:
+        typeof candidate.actualBranch === "string"
+          ? candidate.actualBranch
+          : undefined,
 
       targetPaths:
         normalizeTargetPaths(
@@ -827,6 +845,24 @@ function assertSafeRepository(
       "Branch name is invalid or outside the Founder development boundary.",
     );
   }
+
+  if (
+    task.targetBranch !== undefined &&
+    !isSafeBranchName(task.targetBranch)
+  ) {
+    throw new Error(
+      "BRANCH_RESOLUTION_FAILED: target branch name is invalid or outside the Founder development boundary.",
+    );
+  }
+
+  if (
+    task.actualBranch !== undefined &&
+    !isSafeBranchName(task.actualBranch)
+  ) {
+    throw new Error(
+      "Branch name is invalid or outside the Founder development boundary.",
+    );
+  }
 }
 
 function assertSafeObjective(
@@ -1232,6 +1268,7 @@ export function createAutonomousDevelopmentTask(
     objective: string;
     targetPaths?: string[];
     branch?: string;
+    targetBranch?: string;
   },
 ): AutonomousDevelopmentTask {
   const timestamp =
@@ -1248,11 +1285,27 @@ export function createAutonomousDevelopmentTask(
         [],
     );
 
+  const explicitTargetBranch =
+    typeof input.targetBranch === "string" &&
+    input.targetBranch.trim()
+      ? input.targetBranch.trim()
+      : undefined;
+
+  if (
+    explicitTargetBranch !== undefined &&
+    !isSafeBranchName(explicitTargetBranch)
+  ) {
+    throw new Error(
+      "BRANCH_RESOLUTION_FAILED: invalid autonomous development target branch name.",
+    );
+  }
+
   const branch =
-    typeof input.branch === "string" &&
+    explicitTargetBranch ??
+    (typeof input.branch === "string" &&
     input.branch.trim()
       ? input.branch.trim()
-      : DEFAULT_BRANCH;
+      : DEFAULT_BRANCH);
 
   if (!isSafeBranchName(branch)) {
     throw new Error(
@@ -1271,6 +1324,9 @@ export function createAutonomousDevelopmentTask(
         ALLOWED_REPOSITORY,
 
       branch,
+
+      targetBranch:
+        explicitTargetBranch,
 
       targetPaths,
 
@@ -1575,6 +1631,8 @@ export function updateAutonomousDevelopmentTask(
     targetPaths?: string[];
     commitSha?: string;
     changedPaths?: string[];
+    actualBranch?: string;
+    startingCommitSha?: string;
   },
 ): AutonomousDevelopmentTask {
   const task =
@@ -1664,6 +1722,49 @@ export function updateAutonomousDevelopmentTask(
     assertSafeTask(
       task,
     );
+  }
+
+  if (
+    update.actualBranch !==
+    undefined
+  ) {
+    const actualBranch =
+      update.actualBranch.trim();
+
+    if (
+      actualBranch &&
+      !isSafeBranchName(actualBranch)
+    ) {
+      throw new Error(
+        "Invalid autonomous development actual branch name.",
+      );
+    }
+
+    if (
+      task.targetBranch !== undefined &&
+      actualBranch &&
+      actualBranch !== task.targetBranch
+    ) {
+      throw new Error(
+        "BRANCH_HEAD_MISMATCH: actual execution branch differs from the explicitly requested target branch.",
+      );
+    }
+
+    task.actualBranch =
+      actualBranch ||
+      undefined;
+  }
+
+  if (
+    update.startingCommitSha !==
+    undefined
+  ) {
+    const startingCommitSha =
+      update.startingCommitSha.trim();
+
+    task.startingCommitSha =
+      startingCommitSha ||
+      undefined;
   }
 
   touchTask(
@@ -1833,6 +1934,11 @@ export async function completePersistentAutonomousDevelopmentTask(
   const exactCommitSha =
     result.commitSha.trim();
 
+  const branchMismatch =
+    task.targetBranch !== undefined &&
+    task.actualBranch !== undefined &&
+    task.actualBranch !== task.targetBranch;
+
   const passed =
     Boolean(
       exactCommitSha,
@@ -1840,7 +1946,8 @@ export async function completePersistentAutonomousDevelopmentTask(
     result.readbackVerified ===
       true &&
     result.verificationPassed ===
-      true;
+      true &&
+    !branchMismatch;
 
   if (!passed) {
     const blocked =
@@ -1955,6 +2062,11 @@ export function completeAutonomousDevelopmentTask(
     );
   }
 
+  const branchMismatch =
+    task.targetBranch !== undefined &&
+    task.actualBranch !== undefined &&
+    task.actualBranch !== task.targetBranch;
+
   const passed =
     Boolean(
       result.commitSha,
@@ -1962,7 +2074,8 @@ export function completeAutonomousDevelopmentTask(
     result.readbackVerified ===
       true &&
     result.verificationPassed ===
-      true;
+      true &&
+    !branchMismatch;
 
   if (!passed) {
     return blockAutonomousDevelopmentTask(

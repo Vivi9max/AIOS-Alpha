@@ -84,6 +84,9 @@ export interface AutonomousAtomicSnapshot {
   treeSha: string;
   stagingCommitSha: string;
   changedPaths: string[];
+  executionBranch?: string;
+  startingCommitSha?: string;
+  explicitTargetBranch?: boolean;
 }
 
 export interface AutonomousAtomicExecutionResult {
@@ -110,6 +113,47 @@ function normalizeBranch(
     branch?.trim() ||
     process.env.GITHUB_DEFAULT_BRANCH?.trim() ||
     DEFAULT_BASE_BRANCH
+  );
+}
+
+function validateExplicitBranchName(
+  branch: string,
+): boolean {
+  if (!branch) {
+    return false;
+  }
+
+  if (
+    branch.length > 255 ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.includes("..") ||
+    branch.includes("//") ||
+    branch.includes("@{") ||
+    branch.includes("\\") ||
+    branch.includes("~") ||
+    branch.includes("^") ||
+    branch.includes(":") ||
+    branch.includes("?") ||
+    branch.includes("*") ||
+    branch.includes("[") ||
+    branch.includes(" ") ||
+    branch.includes("\t") ||
+    branch.includes("\n") ||
+    branch.includes("\r") ||
+    /[\x00-\x1f\x7f]/.test(branch)
+  ) {
+    return false;
+  }
+
+  const segments = branch.split("/");
+
+  return segments.every(
+    (segment) =>
+      segment.length > 0 &&
+      !segment.startsWith(".") &&
+      !segment.endsWith(".lock"),
   );
 }
 
@@ -629,6 +673,97 @@ async function verifyStagingHead(
   }
 }
 
+async function resolveExplicitTargetBranch(
+  repository: string,
+  targetBranch: string,
+  accessToken: string,
+): Promise<{
+  branch: string;
+  headSha: string;
+}> {
+  const branch = targetBranch.trim();
+
+  if (!validateExplicitBranchName(branch)) {
+    throw new Error(
+      `BRANCH_RESOLUTION_FAILED: invalid branch name "${branch}".`,
+    );
+  }
+
+  const result =
+    await githubRequest<GitHubRefResponse>(
+      `/repos/${repository}/git/ref/heads/${branch
+        .split("/")
+        .map((segment) =>
+          encodeURIComponent(segment),
+        )
+        .join("/")}`,
+      {},
+      accessToken,
+    );
+
+  if (!result.success) {
+    if (result.status === 404) {
+      throw new Error(
+        `BRANCH_RESOLUTION_FAILED: branch "${branch}" does not exist in ${repository}.`,
+      );
+    }
+
+    throw new Error(
+      `BRANCH_RESOLUTION_FAILED: unable to resolve branch "${branch}" in ${repository}: ${
+        result.error ||
+        "unknown GitHub error"
+      }`,
+    );
+  }
+
+  const headSha = result.data?.object?.sha;
+
+  if (!headSha) {
+    throw new Error(
+      `BRANCH_RESOLUTION_FAILED: branch "${branch}" resolved without a HEAD commit.`,
+    );
+  }
+
+  return {
+    branch,
+    headSha,
+  };
+}
+
+async function updateBranchHead(
+  repository: string,
+  branch: string,
+  commitSha: string,
+  accessToken: string,
+): Promise<void> {
+  const result =
+    await githubRequest<GitHubRefResponse>(
+      `/repos/${repository}/git/refs/heads/${branch
+        .split("/")
+        .map((segment) =>
+          encodeURIComponent(segment),
+        )
+        .join("/")}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          sha: commitSha,
+          force: false,
+        }),
+      },
+      accessToken,
+    );
+
+  if (!result.success) {
+    throw new Error(
+      `WRITE_FAILED: unable to update branch "${branch}" head: ${
+        result.error ||
+        "unknown GitHub error"
+      }`,
+    );
+  }
+}
+
 interface GitHubContentsResponse {
   type?: string;
   encoding?: string;
@@ -781,6 +916,7 @@ export async function executeAtomicStaging(
     taskId: string;
     repository?: string;
     baseBranch?: string;
+    targetBranch?: string;
     files: AutonomousAtomicFile[];
     accessToken?: string;
     commitMessage?: string;
@@ -791,10 +927,16 @@ export async function executeAtomicStaging(
       input.repository,
     );
 
+  const explicitTargetBranch =
+    typeof input.targetBranch === "string" &&
+    input.targetBranch.trim().length > 0;
+
   const baseBranch =
-    normalizeBranch(
-      input.baseBranch,
-    );
+    explicitTargetBranch
+      ? input.targetBranch!.trim()
+      : normalizeBranch(
+          input.baseBranch,
+        );
 
   let files:
     AutonomousAtomicFile[];
@@ -834,6 +976,113 @@ export async function executeAtomicStaging(
       reason:
         "AIOS does not have an authenticated GitHub execution context.",
     };
+  }
+
+  if (explicitTargetBranch) {
+    try {
+      const resolved =
+        await resolveExplicitTargetBranch(
+          repository,
+          baseBranch,
+          auth.accessToken,
+        );
+
+      const baseSha =
+        resolved.headSha;
+
+      const baseTreeSha =
+        await getCommitTreeSha(
+          repository,
+          baseSha,
+          auth.accessToken,
+        );
+
+      const treeSha =
+        await createTree(
+          repository,
+          baseTreeSha,
+          files,
+          auth.accessToken,
+        );
+
+      const stagingCommitSha =
+        await createCommit(
+          repository,
+          input.objective,
+          input.commitMessage,
+          treeSha,
+          baseSha,
+          auth.accessToken,
+        );
+
+      await updateBranchHead(
+        repository,
+        resolved.branch,
+        stagingCommitSha,
+        auth.accessToken,
+      );
+
+      await verifyStagingHead(
+        repository,
+        resolved.branch,
+        stagingCommitSha,
+        auth.accessToken,
+        "BRANCH_HEAD_MISMATCH: target branch head did not match the new commit after write.",
+      );
+
+      await verifyContentsReadback(
+        repository,
+        stagingCommitSha,
+        files,
+        auth.accessToken,
+      );
+
+      await verifyStagingHead(
+        repository,
+        resolved.branch,
+        stagingCommitSha,
+        auth.accessToken,
+        "BRANCH_HEAD_MISMATCH: target branch head did not match the new commit after contents readback.",
+      );
+
+      return {
+        success: true,
+        code:
+          "AIOS_ATOMIC_TARGET_BRANCH_READY",
+        reason:
+          "AIOS committed atomically to the explicitly requested target branch without creating or switching to another branch.",
+        snapshot: {
+          repository,
+          baseBranch:
+            resolved.branch,
+          baseSha,
+          stagingBranch:
+            resolved.branch,
+          treeSha,
+          stagingCommitSha,
+          changedPaths:
+            files.map(
+              (file) =>
+                file.path,
+            ),
+          executionBranch:
+            resolved.branch,
+          startingCommitSha:
+            baseSha,
+          explicitTargetBranch: true,
+        },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        code:
+          "AIOS_ATOMIC_STAGING_FAILED",
+        reason:
+          error instanceof Error
+            ? error.message
+            : "Atomic staging execution failed on explicit target branch.",
+      };
+    }
   }
 
   try {
@@ -922,6 +1171,11 @@ export async function executeAtomicStaging(
             (file) =>
               file.path,
           ),
+        executionBranch:
+          stagingBranch,
+        startingCommitSha:
+          baseSha,
+        explicitTargetBranch: false,
       },
     };
   } catch (error) {

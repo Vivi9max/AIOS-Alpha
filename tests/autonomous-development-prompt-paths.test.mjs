@@ -93,3 +93,22 @@ test(
     );
   },
 );
+
+test(
+  "explicit target parser does not extract branch names as repository paths",
+  () => {
+    const pattern =
+      getRepositoryPathPattern();
+
+    const objective =
+      "Execute on branch feat/c176-3-composition-studio without switching branches";
+
+    assert.deepEqual(
+      Array.from(
+        objective.matchAll(pattern),
+        (item) => item[0],
+      ),
+      [],
+    );
+  },
+);

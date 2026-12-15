@@ -22,6 +22,7 @@ export type AutonomousDevelopmentPhase =
 export interface AutonomousDevelopmentRequest {
   objective: string;
   path: string;
+  targetBranch?: string;
   proposedContent?: string;
   commitMessage?: string;
 }
@@ -37,6 +38,12 @@ export interface AutonomousDevelopmentResult {
   objective: string;
 
   path: string;
+
+  targetBranch?: string;
+
+  executionBranch?: string;
+
+  startingCommitSha?: string;
 
   read?: {
     success: boolean;
@@ -86,6 +93,7 @@ function fail(
     phase,
     objective: input.objective,
     path: input.path,
+    targetBranch: input.targetBranch,
     error,
   };
 }
@@ -110,7 +118,41 @@ function validateRequest(
     return "Unsafe target path.";
   }
 
+  if (
+    input.targetBranch !== undefined &&
+    !isValidTargetBranch(input.targetBranch)
+  ) {
+    return "Invalid target branch name.";
+  }
+
   return null;
+}
+
+function isValidTargetBranch(
+  branch: string,
+): boolean {
+  const value = branch.trim();
+
+  if (!value || value.length > 255) {
+    return false;
+  }
+
+  if (
+    value === "@" ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.startsWith(".") ||
+    value.endsWith(".") ||
+    value.endsWith(".lock") ||
+    value.includes("..") ||
+    value.includes("//") ||
+    value.includes("@{") ||
+    value.includes("\\")
+  ) {
+    return false;
+  }
+
+  return !/[\s~^:?*\[\]\x00-\x1f\x7f]/.test(value);
 }
 
 export async function executeFounderAutonomousDevelopment(
@@ -128,6 +170,9 @@ export async function executeFounderAutonomousDevelopment(
     );
   }
 
+  const requestedBranch =
+    input.targetBranch?.trim();
+
   /*
    * -------------------------------------------------
    * PHASE 1 — AUTHORITATIVE READ
@@ -144,6 +189,9 @@ export async function executeFounderAutonomousDevelopment(
       path:
         input.path,
 
+      targetBranch:
+        requestedBranch,
+
       objective:
         `Autonomous development READ phase: ${input.objective}`,
     });
@@ -152,13 +200,17 @@ export async function executeFounderAutonomousDevelopment(
     !readResult.success ||
     !readResult.github.read
   ) {
-    return fail(
-      input,
-      "read",
-      readResult.code,
-      readResult.github.error ??
-        "Unable to read target GitHub file.",
-    );
+    return {
+      ...fail(
+        input,
+        "read",
+        readResult.code,
+        readResult.github.error ??
+          "Unable to read target GitHub file.",
+      ),
+      executionBranch:
+        requestedBranch,
+    };
   }
 
   const currentContent =
@@ -520,6 +572,9 @@ export async function executeFounderAutonomousDevelopment(
       content:
         proposedContent,
 
+      targetBranch:
+        requestedBranch,
+
       commitMessage:
         input.commitMessage?.trim() ||
         `feat(C141.12): autonomous development for ${input.path}`,
@@ -626,6 +681,9 @@ export async function executeFounderAutonomousDevelopment(
 
       path:
         input.path,
+
+      targetBranch:
+        requestedBranch,
 
       objective:
         `Autonomous development READBACK phase: ${input.objective}`,
@@ -823,6 +881,15 @@ export async function executeFounderAutonomousDevelopment(
 
     path:
       input.path,
+
+    targetBranch:
+      requestedBranch,
+
+    executionBranch:
+      requestedBranch,
+
+    startingCommitSha:
+      currentSha,
 
     read: {
       success:

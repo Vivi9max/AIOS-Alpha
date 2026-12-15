@@ -21,8 +21,36 @@ import {
 const ALLOWED_REPOSITORY =
   "Vivi9max/AIOS-Alpha";
 
-const ALLOWED_BRANCH =
+const DEFAULT_BRANCH =
   "main";
+
+const BRANCH_NAME_PATTERN =
+  /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]+$/;
+
+function isValidBranchName(
+  value: string,
+): boolean {
+  const branch =
+    value.trim();
+
+  if (!branch) {
+    return false;
+  }
+
+  if (
+    branch === "." ||
+    branch === ".." ||
+    branch.startsWith(".") ||
+    branch.startsWith("/") ||
+    branch.endsWith("/")
+  ) {
+    return false;
+  }
+
+  return BRANCH_NAME_PATTERN.test(
+    branch,
+  );
+}
 
 const MAX_FILE_SIZE =
   200_000;
@@ -172,12 +200,13 @@ function buildDevelopmentPrompt(
   objective: string,
   path: string,
   existingContent: string,
+  branch: string,
 ): string {
   return [
     "AUTONOMOUS DEVELOPMENT REQUEST",
     "",
     `Repository: ${ALLOWED_REPOSITORY}`,
-    `Branch: ${ALLOWED_BRANCH}`,
+    `Branch: ${branch}`,
     `Target Path: ${path}`,
     "",
     "Development Objective:",
@@ -213,6 +242,8 @@ export interface AutonomousDevelopmentExecutionResult {
 
   commitSha?: string;
 
+  startingCommitSha?: string;
+
   readbackVerified: boolean;
 
   verificationPassed: boolean;
@@ -239,7 +270,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
       repository:
         ALLOWED_REPOSITORY,
       branch:
-        ALLOWED_BRANCH,
+        DEFAULT_BRANCH,
       path: "",
       readbackVerified:
         false,
@@ -275,9 +306,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
 
   if (
     task.repository !==
-      ALLOWED_REPOSITORY ||
-    task.branch !==
-      ALLOWED_BRANCH
+    ALLOWED_REPOSITORY
   ) {
     const reason =
       "Autonomous development task is outside the Founder repository boundary.";
@@ -305,6 +334,71 @@ export async function executeClaimedAutonomousDevelopmentTask(
       reason,
     };
   }
+
+  const requestedBranch =
+    (task.branch ?? "").trim();
+
+  if (!requestedBranch) {
+    const reason =
+      "BRANCH_RESOLUTION_FAILED: target branch is required and must resolve to an existing branch.";
+
+    blockAutonomousDevelopmentTask(
+      task.id,
+      reason,
+    );
+
+    return {
+      success: false,
+      code:
+        "AUTONOMOUS_DEVELOPMENT_BLOCKED",
+      taskId: task.id,
+      repository:
+        task.repository,
+      branch: "",
+      path:
+        task.targetPaths[0] ?? "",
+      readbackVerified:
+        false,
+      verificationPassed:
+        false,
+      reason,
+    };
+  }
+
+  if (
+    !isValidBranchName(
+      requestedBranch,
+    )
+  ) {
+    const reason =
+      `BRANCH_RESOLUTION_FAILED: invalid target branch name "${requestedBranch}".`;
+
+    blockAutonomousDevelopmentTask(
+      task.id,
+      reason,
+    );
+
+    return {
+      success: false,
+      code:
+        "AUTONOMOUS_DEVELOPMENT_BLOCKED",
+      taskId: task.id,
+      repository:
+        task.repository,
+      branch:
+        requestedBranch,
+      path:
+        task.targetPaths[0] ?? "",
+      readbackVerified:
+        false,
+      verificationPassed:
+        false,
+      reason,
+    };
+  }
+
+  const targetBranch =
+    requestedBranch;
 
   if (
     task.targetPaths.length !== 1
@@ -405,7 +499,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
         repo:
           ALLOWED_REPOSITORY,
         branch:
-          ALLOWED_BRANCH,
+          targetBranch,
         path,
         contract:
           readContract,
@@ -433,7 +527,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
         repository:
           ALLOWED_REPOSITORY,
         branch:
-          ALLOWED_BRANCH,
+          targetBranch,
         path,
         readbackVerified:
           false,
@@ -442,6 +536,9 @@ export async function executeClaimedAutonomousDevelopmentTask(
         reason,
       };
     }
+
+    const startingCommitSha =
+      read.read.sha || "";
 
     /*
      * ANALYZE + PLAN + GENERATE PATCH
@@ -461,6 +558,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
             task.objective,
             path,
             read.read.content ?? "",
+            targetBranch,
           ),
         systemPrompt:
           DEVELOPMENT_SYSTEM_PROMPT,
@@ -538,7 +636,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
         repo:
           ALLOWED_REPOSITORY,
         branch:
-          ALLOWED_BRANCH,
+          targetBranch,
         path,
         content:
           generatedContent,
@@ -569,8 +667,9 @@ export async function executeClaimedAutonomousDevelopmentTask(
         repository:
           ALLOWED_REPOSITORY,
         branch:
-          ALLOWED_BRANCH,
+          targetBranch,
         path,
+        startingCommitSha,
         readbackVerified:
           github.write
             ?.readbackVerified ===
@@ -628,9 +727,10 @@ export async function executeClaimedAutonomousDevelopmentTask(
       repository:
         ALLOWED_REPOSITORY,
       branch:
-        ALLOWED_BRANCH,
+        targetBranch,
       path,
       commitSha,
+      startingCommitSha,
       readbackVerified,
       verificationPassed,
       generatedContentLength:
@@ -657,7 +757,7 @@ export async function executeClaimedAutonomousDevelopmentTask(
       repository:
         ALLOWED_REPOSITORY,
       branch:
-        ALLOWED_BRANCH,
+        DEFAULT_BRANCH,
       path,
       readbackVerified:
         false,

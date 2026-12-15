@@ -34,6 +34,8 @@ export type AutonomousDevelopmentFinalizationResult = {
   receiptValid: boolean;
   commitSha?: string;
   resultCommitSha?: string;
+  executionBranch?: string;
+  startingCommitSha?: string;
   readbackVerified: boolean;
   verificationPassed: boolean;
   commitShaConsistent: boolean;
@@ -128,6 +130,15 @@ function buildResult(
 
     resultCommitSha:
       receipt.resultCommitSha,
+
+    executionBranch:
+      task.result?.executionBranch ??
+      task.branch ??
+      undefined,
+
+    startingCommitSha:
+      task.result?.startingCommitSha ??
+      undefined,
 
     readbackVerified:
       receipt.readbackVerified,
