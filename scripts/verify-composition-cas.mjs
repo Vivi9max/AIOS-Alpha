@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import * as ts from "typescript";
 
@@ -225,7 +224,7 @@ await memoryStorage.set(memoryCorruptKey, {
   revision: "not-a-number",
 });
 
-expectRejectMessage(
+await expectRejectMessage(
   () => memoryStorage.compareAndSetRevision(
     memoryCorruptKey,
     1,
@@ -234,7 +233,7 @@ expectRejectMessage(
   "STORAGE_REVISION_RECORD_CORRUPTED",
 );
 
-expectRejectMessage(
+await expectRejectMessage(
   () => memoryStorage.compareAndSetRevision(
     `${memoryPrefix}-invalid`,
     -1,
