@@ -218,8 +218,8 @@ export async function PUT(
   };
 
   if (
-    !Number.isSafeInteger(payload.expectedRevision) ||
     typeof payload.expectedRevision !== "number" ||
+    !Number.isSafeInteger(payload.expectedRevision) ||
     payload.expectedRevision < 0 ||
     payload.expectedRevision >= Number.MAX_SAFE_INTEGER
   ) {
