@@ -66,6 +66,10 @@ const PUBLIC_PATHS = [
   // The page and API perform their own Founder authentication.
   "/founder/media-storage",
   "/api/founder/media-storage",
+
+  // Space Makeover Founder operations.
+  "/founder/space-makeover",
+  "/api/founder/space-makeover",
 ];
 
 function isPublicPath(
