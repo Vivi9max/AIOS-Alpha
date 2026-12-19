@@ -67,6 +67,9 @@ const PUBLIC_PATHS = [
   "/founder/media-storage",
   "/api/founder/media-storage",
 
+  // Space Makeover public customer showcase.
+  "/space-makeover",
+  
   // Space Makeover Founder operations.
   "/founder/space-makeover",
   "/api/founder/space-makeover",
