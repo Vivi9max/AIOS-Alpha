@@ -69,6 +69,7 @@ const PUBLIC_PATHS = [
 
   // Space Makeover public customer showcase.
   "/space-makeover",
+  "/api/space-makeover/inquiries",
   
   // Space Makeover Founder operations.
   "/founder/space-makeover",
