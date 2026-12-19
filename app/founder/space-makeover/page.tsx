@@ -1043,6 +1043,18 @@ export default function SpaceMakeoverPage() {
               订单管理 · {selectedRecord.customerName}
             </h2>
 
+            <a
+              href={`/founder/space-makeover/${encodeURIComponent(selectedRecord.id)}/delivery`}
+              style={{
+                ...buttonStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                textDecoration: "none",
+              }}
+            >
+              打开交付工作台
+            </a>
+            
             <button
               type="button"
               style={buttonStyle}
