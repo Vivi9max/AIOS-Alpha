@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 
+import SpaceMakeoverInquiryForm from
+  "@/components/space-makeover/SpaceMakeoverInquiryForm";
+
 const cases = [
   {
     title: "8㎡出租屋卧室",
@@ -38,12 +41,12 @@ const packages = [
   {
     title: "单空间改造",
     price: "¥99",
-    detail: "单空间布局方案、概念效果方向图、家具与软装建议。",
+    detail: "单空间布局方案、概念效果图、家具与软装建议。",
   },
   {
     title: "完整空间方案",
     price: "¥199",
-    detail: "空间规划、多视角概念效果方向、采购清单、预算拆分与交付报告。",
+    detail: "空间规划、多视角概念效果图、采购清单、预算拆分与交付报告。",
   },
 ];
 
@@ -109,10 +112,14 @@ export default function SpaceMakeoverShowcase() {
         >
           <a
             href="/"
-            style={{ color: "inherit", textDecoration: "none" }}
+            style={{
+              color: "inherit",
+              textDecoration: "none",
+            }}
           >
             AIOS ALPHA
           </a>
+
           <span>SPACE MAKEOVER</span>
         </header>
 
@@ -154,7 +161,14 @@ export default function SpaceMakeoverShowcase() {
             收纳与动线问题，再决定买什么、改什么。
           </p>
 
-          <p style={{ marginTop: 18, color: "#9a3412", fontSize: 12 }}>
+          <p
+            style={{
+              marginTop: 18,
+              color: "#9a3412",
+              fontSize: 12,
+              lineHeight: 1.8,
+            }}
+          >
             以下案例均为 AI 概念示例，不是真实客户项目、
             施工实景或已完成订单。
           </p>
@@ -174,10 +188,34 @@ export default function SpaceMakeoverShowcase() {
           >
             查看服务与价格
           </a>
+
+          <a
+            href="#inquiry"
+            style={{
+              display: "inline-block",
+              marginTop: 20,
+              marginLeft: 10,
+              padding: "13px 18px",
+              background: "#fff",
+              color: "#111827",
+              border: "1px solid #cbd5e1",
+              borderRadius: 10,
+              textDecoration: "none",
+              fontWeight: 800,
+            }}
+          >
+            提交空间需求
+          </a>
         </section>
 
         <section id="cases" style={section}>
-          <p style={{ color: "#64748b", fontSize: 11, letterSpacing: ".15em" }}>
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 11,
+              letterSpacing: ".15em",
+            }}
+          >
             CONCEPT CASES
           </p>
 
@@ -192,33 +230,65 @@ export default function SpaceMakeoverShowcase() {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,290px),1fr))",
+              gridTemplateColumns:
+                "repeat(auto-fit,minmax(min(100%,290px),1fr))",
               gap: 14,
               marginTop: 20,
             }}
           >
             {cases.map((item, index) => (
               <article key={item.title} style={card}>
-                <p style={{ color: "#64748b", fontSize: 11, fontWeight: 800 }}>
+                <p
+                  style={{
+                    color: "#64748b",
+                    fontSize: 11,
+                    fontWeight: 800,
+                  }}
+                >
                   0{index + 1} / {item.tag}
                 </p>
 
-                <h3 style={{ fontSize: 21 }}>{item.title}</h3>
+                <h3 style={{ fontSize: 21 }}>
+                  {item.title}
+                </h3>
 
-                <b style={{ fontSize: 12 }}>{item.budget}</b>
+                <b style={{ fontSize: 12 }}>
+                  {item.budget}
+                </b>
 
                 <h4>空间问题</h4>
-                <p style={{ color: "#64748b", lineHeight: 1.8, fontSize: 13 }}>
+
+                <p
+                  style={{
+                    color: "#64748b",
+                    lineHeight: 1.8,
+                    fontSize: 13,
+                  }}
+                >
                   {item.issue}
                 </p>
 
                 <h4>优化方向</h4>
-                <p style={{ color: "#64748b", lineHeight: 1.8, fontSize: 13 }}>
+
+                <p
+                  style={{
+                    color: "#64748b",
+                    lineHeight: 1.8,
+                    fontSize: 13,
+                  }}
+                >
                   {item.plan}
                 </p>
 
                 <h4>家具与软装参考</h4>
-                <p style={{ color: "#64748b", lineHeight: 1.8, fontSize: 13 }}>
+
+                <p
+                  style={{
+                    color: "#64748b",
+                    lineHeight: 1.8,
+                    fontSize: 13,
+                  }}
+                >
                   {item.items}
                 </p>
 
@@ -231,7 +301,13 @@ export default function SpaceMakeoverShowcase() {
         </section>
 
         <section id="services" style={section}>
-          <p style={{ color: "#64748b", fontSize: 11, letterSpacing: ".15em" }}>
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 11,
+              letterSpacing: ".15em",
+            }}
+          >
             SERVICE PACKAGES
           </p>
 
@@ -246,7 +322,8 @@ export default function SpaceMakeoverShowcase() {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,220px),1fr))",
+              gridTemplateColumns:
+                "repeat(auto-fit,minmax(min(100%,220px),1fr))",
               gap: 12,
               marginTop: 20,
             }}
@@ -254,32 +331,85 @@ export default function SpaceMakeoverShowcase() {
             {packages.map((item) => (
               <article key={item.title} style={card}>
                 <h3>{item.title}</h3>
-                <strong style={{ fontSize: 34 }}>{item.price}</strong>
-                <p style={{ color: "#64748b", lineHeight: 1.8, fontSize: 13 }}>
+
+                <strong style={{ fontSize: 34 }}>
+                  {item.price}
+                </strong>
+
+                <p
+                  style={{
+                    color: "#64748b",
+                    lineHeight: 1.8,
+                    fontSize: 13,
+                  }}
+                >
                   {item.detail}
                 </p>
+
+                <a
+                  href="#inquiry"
+                  style={{
+                    display: "inline-block",
+                    marginTop: 12,
+                    color: "#1d4ed8",
+                    fontSize: 13,
+                    fontWeight: 800,
+                    textDecoration: "none",
+                  }}
+                >
+                  选择此服务 →
+                </a>
               </article>
             ))}
           </div>
 
-          <p style={{ color: "#94a3b8", fontSize: 11, lineHeight: 1.8, marginTop: 14 }}>
-            价格为试运营体验报价，不含施工、材料代购、上门测量及第三方费用；
-            复杂户型或额外空间需另行确认。
+          <p
+            style={{
+              color: "#94a3b8",
+              fontSize: 11,
+              lineHeight: 1.8,
+              marginTop: 14,
+            }}
+          >
+            价格为试运营体验报价，不含施工、材料代购、
+            上门测量及第三方费用；复杂户型或额外空间需另行确认。
           </p>
         </section>
 
         <section style={section}>
-          <p style={{ color: "#64748b", fontSize: 11, letterSpacing: ".15em" }}>
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 11,
+              letterSpacing: ".15em",
+            }}
+          >
             HOW IT WORKS
           </p>
 
-          <h2 style={{ fontSize: 34 }}>从需求到交付</h2>
+          <h2 style={{ fontSize: 34 }}>
+            从需求到交付
+          </h2>
 
-          <ol style={{ lineHeight: 2, color: "#475569", paddingLeft: 22 }}>
-            <li>提交空间照片、尺寸、预算和改造目标。</li>
-            <li>确认套餐、交付内容、时间和修改边界。</li>
-            <li>制作布局、概念表现、家具建议与预算。</li>
-            <li>提交交付报告，完成约定范围内的修改。</li>
+          <ol
+            style={{
+              lineHeight: 2,
+              color: "#475569",
+              paddingLeft: 22,
+            }}
+          >
+            <li>
+              提交空间照片、尺寸、预算和改造目标。
+            </li>
+            <li>
+              确认套餐、交付内容、时间和修改边界。
+            </li>
+            <li>
+              制作布局、概念表现、家具建议与预算。
+            </li>
+            <li>
+              提交交付报告，完成约定范围内的修改。
+            </li>
           </ol>
 
           <div
@@ -294,12 +424,19 @@ export default function SpaceMakeoverShowcase() {
           >
             <div>
               <h3>准备描述你的空间了吗？</h3>
-              <p style={{ color: "#64748b", fontSize: 13 }}>
+
+              <p
+                style={{
+                  color: "#64748b",
+                  fontSize: 13,
+                }}
+              >
                 复制需求模板，粘贴到你常用的咨询渠道。
               </p>
             </div>
 
             <button
+              type="button"
               onClick={copyTemplate}
               style={{
                 padding: "12px 16px",
@@ -315,26 +452,49 @@ export default function SpaceMakeoverShowcase() {
           </div>
         </section>
 
-        <section style={{ ...card, marginTop: 34 }}>
-          <h2 style={{ fontSize: 17 }}>服务边界与安全说明</h2>
+        <section
+          style={{
+            ...card,
+            marginTop: 34,
+          }}
+        >
+          <h2 style={{ fontSize: 17 }}>
+            服务边界与安全说明
+          </h2>
 
-          <p style={{ color: "#64748b", fontSize: 12, lineHeight: 1.9 }}>
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 12,
+              lineHeight: 1.9,
+            }}
+          >
             本服务提供空间布局、收纳、家具软装建议和概念效果方向，
             不承接施工，不替代建筑、结构、消防及机电专业设计。
             涉及承重墙、结构改动、燃气、电气、防水、消防等事项，
             必须由具备相应资质的专业人员现场核查。
           </p>
 
-          <p style={{ color: "#64748b", fontSize: 12, lineHeight: 1.9 }}>
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 12,
+              lineHeight: 1.9,
+            }}
+          >
             预算为前期估算，不是供应商实时报价或施工报价。
             未经客户授权，不公开客户照片、户型图、地址或个人信息。
           </p>
         </section>
 
+        {/* Public customer inquiry form */}
+        <SpaceMakeoverInquiryForm />
+
         <footer
           style={{
             display: "flex",
             justifyContent: "space-between",
+            flexWrap: "wrap",
             gap: 12,
             marginTop: 26,
             paddingTop: 18,
@@ -343,8 +503,16 @@ export default function SpaceMakeoverShowcase() {
             fontSize: 11,
           }}
         >
-          <a href="/" style={{ color: "#475569" }}>AIOS Alpha</a>
-          <span>Space Makeover · 试运营服务</span>
+          <a
+            href="/"
+            style={{ color: "#475569" }}
+          >
+            AIOS Alpha
+          </a>
+
+          <span>
+            Space Makeover · 试运营服务
+          </span>
         </footer>
       </div>
     </main>
