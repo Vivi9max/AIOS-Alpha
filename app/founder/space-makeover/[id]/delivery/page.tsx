@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 
 import type { CSSProperties } from "react";
+import SpaceMakeoverImageAssets from "@/components/space-makeover/SpaceMakeoverImageAssets";
 
 interface OrderRecord {
   id: string;
@@ -476,7 +477,19 @@ export default function SpaceMakeoverDeliveryPage() {
             ),
         )}
       </section>
-
+      
+      <SpaceMakeoverImageAssets
+        orderId={orderId}
+        onDocumentChange={(saved) => {
+          setDocument((current) => ({
+            ...current,
+            imageReferences: saved.imageReferences,
+            revision: saved.revision,
+            version: saved.version,
+          }));
+        }}
+      />
+      
       <section style={card}>
         <div
           style={{
