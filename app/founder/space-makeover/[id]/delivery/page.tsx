@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 
 import type { CSSProperties } from "react";
 import SpaceMakeoverImageAssets from "@/components/space-makeover/SpaceMakeoverImageAssets";
+import SpaceMakeoverDeliveryVersions from "@/components/space-makeover/SpaceMakeoverDeliveryVersions";
 
 interface OrderRecord {
   id: string;
@@ -136,6 +137,7 @@ export default function SpaceMakeoverDeliveryPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [showReport, setShowReport] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -159,6 +161,7 @@ export default function SpaceMakeoverDeliveryPage() {
 
       setOrder(found);
       setDocument(delivery.document);
+      setHasUnsavedChanges(false);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "读取交付工作台失败。",
@@ -186,6 +189,8 @@ export default function SpaceMakeoverDeliveryPage() {
     key: K,
     value: DeliveryDocument[K],
   ) {
+    setHasUnsavedChanges(true);
+
     setDocument((current) => ({
       ...current,
       [key]: value,
@@ -193,6 +198,8 @@ export default function SpaceMakeoverDeliveryPage() {
   }
 
   function updateItem(index: number, patch: Partial<ShoppingItem>) {
+    setHasUnsavedChanges(true);
+
     setDocument((current) => ({
       ...current,
       shoppingItems: current.shoppingItems.map((item, itemIndex) =>
@@ -221,6 +228,8 @@ export default function SpaceMakeoverDeliveryPage() {
       }
 
       setDocument(result.document);
+      setHasUnsavedChanges(false);
+
       setNotice(
         `保存成功。文档版本 ${result.document.version}，修订号 ${result.document.revision}。`,
       );
@@ -477,7 +486,7 @@ export default function SpaceMakeoverDeliveryPage() {
             ),
         )}
       </section>
-      
+
       <SpaceMakeoverImageAssets
         orderId={orderId}
         onDocumentChange={(saved) => {
@@ -487,9 +496,16 @@ export default function SpaceMakeoverDeliveryPage() {
             revision: saved.revision,
             version: saved.version,
           }));
+          setHasUnsavedChanges(false);
         }}
       />
-      
+
+      <SpaceMakeoverDeliveryVersions
+        orderId={orderId}
+        document={document}
+        canArchive={!hasUnsavedChanges && !saving}
+      />
+
       <section style={card}>
         <div
           style={{
@@ -700,6 +716,7 @@ export default function SpaceMakeoverDeliveryPage() {
           <strong>当前文档版本 {document.version}</strong>
           <p style={{ margin: "5px 0 0", fontSize: 12, color: "#64748b" }}>
             修订号 {document.revision} · 保存后刷新可恢复
+            {hasUnsavedChanges ? " · 有未保存修改" : ""}
           </p>
         </div>
 
@@ -746,7 +763,7 @@ export default function SpaceMakeoverDeliveryPage() {
             复制完整交付报告
           </button>
           <p style={{ color: "#64748b", fontSize: 12 }}>
-            报告根据当前内容即时生成。请先保存方案，再复制报告。不可覆盖的历史报告归档将在下一阶段接入。
+            报告根据当前内容即时生成。请先保存方案，再复制报告。正式历史报告请在上方的版本归档区域查看。
           </p>
         </section>
       ) : null}
