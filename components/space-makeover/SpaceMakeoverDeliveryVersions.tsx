@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
+import SpaceMakeoverDeliveryAccess from "@/components/space-makeover/SpaceMakeoverDeliveryAccess";
 
 interface ShoppingItem {
   id: string;
@@ -316,6 +317,7 @@ export default function SpaceMakeoverDeliveryVersions({
 
       <div style={card}>
         <strong>已归档 {versions.length} 个正式版本</strong>
+
         <p style={{ color: "#64748b", fontSize: 12 }}>
           当前文档修订号：{document.revision}
           {" · "}
@@ -384,30 +386,37 @@ export default function SpaceMakeoverDeliveryVersions({
                 <strong>客户：</strong>
                 {version.order.customerName} · {version.order.city}
               </p>
+
               <p>
                 <strong>空间：</strong>
                 {version.order.spaceType}
               </p>
+
               <p>
                 <strong>问题诊断：</strong>
                 {version.document.problemSummary || "未填写"}
               </p>
+
               <p>
                 <strong>布局方案：</strong>
                 {version.document.layoutPlan || "未填写"}
               </p>
+
               <p>
                 <strong>设计说明：</strong>
                 {version.document.designNotes || "未填写"}
               </p>
+
               <p>
                 <strong>家具项目：</strong>
                 {version.document.shoppingItems.length} 项
               </p>
+
               <p>
                 <strong>图片资产：</strong>
                 {version.images.length} 张
               </p>
+
               <p>
                 <strong>客户交付说明：</strong>
                 {version.document.customerHandover || "未填写"}
@@ -419,6 +428,19 @@ export default function SpaceMakeoverDeliveryVersions({
               >
                 复制此历史版本报告
               </button>
+
+              <div
+                style={{
+                  marginTop: 16,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--border, #e5e7eb)",
+                }}
+              >
+                <SpaceMakeoverDeliveryAccess
+                  orderId={orderId}
+                  versionId={version.id}
+                />
+              </div>
             </div>
           ) : null}
         </div>
