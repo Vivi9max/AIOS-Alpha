@@ -1,6 +1,7 @@
 import SpaceMakeoverCustomerDelivery from "@/components/space-makeover/SpaceMakeoverCustomerDelivery";
 import {
   getPublicSpaceMakeoverDelivery,
+  recordSpaceMakeoverDeliveryEvent,
 } from "@/lib/commercial/space-makeover-delivery-access";
 
 export const dynamic = "force-dynamic";
@@ -24,6 +25,22 @@ export default async function CustomerDeliveryPage({
 
   try {
     const result = await getPublicSpaceMakeoverDelivery(id, token);
+
+    // Record a valid customer page visit.
+    // Tracking failures must not prevent an authorized customer
+    // from viewing an otherwise valid delivery.
+    try {
+      await recordSpaceMakeoverDeliveryEvent(
+        id,
+        token,
+        "access",
+      );
+    } catch (error) {
+      console.error(
+        "[SpaceMakeover] Failed to record customer access event",
+        error,
+      );
+    }
 
     return (
       <SpaceMakeoverCustomerDelivery
