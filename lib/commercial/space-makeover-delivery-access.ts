@@ -367,6 +367,12 @@ export async function readAuthorizedSpaceMakeoverImage(
     token,
   );
 
+  // The requested version must match the version authorized
+  // by this customer's active delivery share.
+  if (version.id !== versionId) {
+    throw new Error("SPACE_MAKEOVER_ACCESS_VERSION_MISMATCH");
+  }
+
   const archivedImage = version.images.find(
     (image) => image.id === assetId,
   );
