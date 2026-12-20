@@ -12,6 +12,7 @@ interface ImageAsset {
 interface ApiResult {
   success: boolean;
   code?: string;
+  message?: string;
   assets?: ImageAsset[];
   upload?: {
     assetId: string;
@@ -39,28 +40,63 @@ function getKey(): string {
   return window.sessionStorage.getItem(SESSION_KEY) || "";
 }
 
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : "未知错误";
+}
+
 async function api(
   url: string,
   method = "GET",
   body?: Record<string, unknown>,
 ): Promise<ApiResult> {
   const key = getKey();
-  if (!key) throw new Error("Founder Access Key 不存在，请重新登录。");
 
-  const response = await fetch(url, {
-    method,
-    headers: {
-      Authorization: `Bearer ${key}`,
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    cache: "no-store",
-  });
-
-  const data = (await response.json()) as ApiResult;
-  if (!response.ok || !data.success) {
-    throw new Error(data.code || `HTTP ${response.status}`);
+  if (!key) {
+    throw new Error("FOUNDER_KEY_MISSING：Founder Access Key 不存在，请重新登录。");
   }
+
+  let response: Response;
+
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    throw new Error(
+      `NETWORK_FETCH_FAILED：${method} 图片资产接口请求失败。${describeError(error)}`,
+    );
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      `INVALID_API_RESPONSE：接口返回非 JSON 响应，HTTP ${response.status}。`,
+    );
+  }
+
+  let data: ApiResult;
+
+  try {
+    data = (await response.json()) as ApiResult;
+  } catch {
+    throw new Error(
+      `INVALID_API_JSON：接口响应无法解析，HTTP ${response.status}。`,
+    );
+  }
+
+  if (!response.ok || !data.success) {
+    const code = data.code || data.message || "UNKNOWN_API_ERROR";
+    throw new Error(`HTTP_${response.status}：${code}`);
+  }
+
   return data;
 }
 
@@ -73,54 +109,123 @@ export default function SpaceMakeoverImageAssets({
 
   const inputRef = useRef<HTMLInputElement>(null);
   const urlsRef = useRef<string[]>([]);
+  const mountedRef = useRef(true);
+
   const [assets, setAssets] = useState<ImageAsset[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [listLoaded, setListLoaded] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const clearPreviews = useCallback(() => {
+    urlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    urlsRef.current = [];
+    setPreviews({});
+    setPreviewErrors({});
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
+    setListLoaded(false);
     setError("");
+    setNotice("");
+    clearPreviews();
 
     try {
+      // 第一步只读取资产列表。
+      // 列表成功与否，不受单张图片预览请求影响。
       const result = await api(endpoint);
       const next = result.assets || [];
+
+      if (!mountedRef.current) return;
+
+      setAssets(next);
+      setListLoaded(true);
+
+      if (next.length === 0) {
+        return;
+      }
+
+      // 第二步独立读取每张图片。
+      // 单张图片失败不应导致整个资产列表失败。
       const key = getKey();
 
-      const entries = await Promise.all(
+      const settled = await Promise.allSettled(
         next.map(async (asset) => {
           const response = await fetch(asset.url, {
-            headers: { Authorization: `Bearer ${key}` },
+            headers: {
+              Authorization: `Bearer ${key}`,
+            },
             cache: "no-store",
+            credentials: "same-origin",
           });
 
           if (!response.ok) {
-            throw new Error(`图片读取失败：HTTP ${response.status}`);
+            throw new Error(`HTTP ${response.status}`);
           }
 
-          const url = URL.createObjectURL(await response.blob());
-          return [asset.id, url] as const;
+          const blob = await response.blob();
+
+          if (!blob.type.startsWith("image/")) {
+            throw new Error("服务器返回的内容不是图片");
+          }
+
+          return {
+            id: asset.id,
+            url: URL.createObjectURL(blob),
+          };
         }),
       );
 
-      urlsRef.current.forEach(URL.revokeObjectURL);
-      urlsRef.current = entries.map((entry) => entry[1]);
+      if (!mountedRef.current) {
+        settled.forEach((item) => {
+          if (item.status === "fulfilled") {
+            URL.revokeObjectURL(item.value.url);
+          }
+        });
+        return;
+      }
 
-      setAssets(next);
-      setPreviews(Object.fromEntries(entries));
+      const nextPreviews: Record<string, string> = {};
+      const nextErrors: Record<string, string> = {};
+
+      settled.forEach((item, index) => {
+        const asset = next[index];
+
+        if (item.status === "fulfilled") {
+          nextPreviews[item.value.id] = item.value.url;
+          urlsRef.current.push(item.value.url);
+        } else {
+          nextErrors[asset.id] = describeError(item.reason);
+        }
+      });
+
+      setPreviews(nextPreviews);
+      setPreviewErrors(nextErrors);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取图片失败。");
+      if (!mountedRef.current) return;
+
+      // 只有资产列表请求失败才进入这里。
+      // 不将请求失败伪装成“没有图片”。
+      setError(describeError(err));
+      setAssets([]);
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [endpoint]);
+  }, [endpoint, clearPreviews]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
+
     return () => {
-      urlsRef.current.forEach(URL.revokeObjectURL);
+      mountedRef.current = false;
+      urlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       urlsRef.current = [];
     };
   }, [load]);
@@ -143,6 +248,7 @@ export default function SpaceMakeoverImageAssets({
     let assetId = "";
 
     try {
+      // 1. 创建预签名上传任务。
       const created = await api(endpoint, "POST", {
         action: "create",
         mimeType: file.type,
@@ -150,21 +256,31 @@ export default function SpaceMakeoverImageAssets({
       });
 
       if (!created.upload) {
-        throw new Error("没有取得图片上传授权。");
+        throw new Error("UPLOAD_AUTHORIZATION_MISSING：没有取得图片上传授权。");
       }
 
       assetId = created.upload.assetId;
 
-      const put = await fetch(created.upload.uploadUrl, {
-        method: "PUT",
-        headers: created.upload.headers,
-        body: file,
-      });
+      // 2. 浏览器直接上传到 R2。
+      let put: Response;
 
-      if (!put.ok) {
-        throw new Error(`R2 上传失败：HTTP ${put.status}`);
+      try {
+        put = await fetch(created.upload.uploadUrl, {
+          method: "PUT",
+          headers: created.upload.headers,
+          body: file,
+        });
+      } catch (err) {
+        throw new Error(
+          `R2_NETWORK_UPLOAD_FAILED：${describeError(err)}`,
+        );
       }
 
+      if (!put.ok) {
+        throw new Error(`R2_UPLOAD_FAILED：HTTP ${put.status}`);
+      }
+
+      // 3. 服务端校验上传对象并绑定订单。
       const completed = await api(endpoint, "POST", {
         action: "complete",
         assetId,
@@ -178,32 +294,70 @@ export default function SpaceMakeoverImageAssets({
       await load();
     } catch (err) {
       if (assetId) {
-        await api(endpoint, "POST", {
-          action: "cancel",
-          assetId,
-        }).catch(() => undefined);
+        try {
+          await api(endpoint, "POST", {
+            action: "cancel",
+            assetId,
+          });
+        } catch {
+          // 清理失败不覆盖原始上传错误。
+        }
       }
 
-      setError(err instanceof Error ? err.message : "上传失败。");
+      setError(describeError(err));
     } finally {
-      setUploading(false);
-      if (inputRef.current) inputRef.current.value = "";
+      if (mountedRef.current) {
+        setUploading(false);
+
+        if (inputRef.current) {
+          inputRef.current.value = "";
+        }
+      }
     }
   }
 
+  const cardStyle: React.CSSProperties = {
+    border: "1px solid var(--border, #e5e7eb)",
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 14,
+    background: "var(--background, #fff)",
+  };
+
+  const buttonStyle: React.CSSProperties = {
+    minHeight: 38,
+    border: "1px solid var(--border, #d1d5db)",
+    borderRadius: 8,
+    padding: "7px 12px",
+    background: "var(--background, #fff)",
+    color: "var(--foreground, #111827)",
+    fontWeight: 600,
+  };
+
   return (
-    <section
-      style={{
-        border: "1px solid var(--border, #e5e7eb)",
-        borderRadius: 14,
-        padding: 16,
-        marginBottom: 14,
-        background: "var(--background, #fff)",
-      }}
-    >
-      <h2 style={{ fontSize: 17, marginTop: 0 }}>
-        03 · 真实效果图与图片资产
-      </h2>
+    <section style={cardStyle}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          gap: 12,
+          alignItems: "center",
+          flexWrap: "wrap",
+        }}
+      >
+        <h2 style={{ fontSize: 17, margin: 0 }}>
+          03 · 真实效果图与图片资产
+        </h2>
+
+        <button
+          type="button"
+          style={buttonStyle}
+          disabled={loading || uploading}
+          onClick={() => void load()}
+        >
+          {loading ? "正在读取..." : "刷新图片"}
+        </button>
+      </div>
 
       <p style={{ color: "#64748b", fontSize: 12 }}>
         JPG / PNG / WebP，单张不超过 12MB。上传后保存到 R2 并绑定当前订单。
@@ -220,13 +374,51 @@ export default function SpaceMakeoverImageAssets({
         }}
       />
 
-      {uploading ? <p>正在上传并验证图片...</p> : null}
-      {loading ? <p>正在读取已保存图片...</p> : null}
-      {error ? <p role="alert" style={{ color: "#b91c1c" }}>{error}</p> : null}
-      {notice ? <p role="status" style={{ color: "#166534" }}>{notice}</p> : null}
+      {uploading ? (
+        <p role="status">正在上传并验证图片...</p>
+      ) : null}
 
-      {!loading && assets.length === 0 ? (
-        <p style={{ color: "#64748b" }}>当前订单尚无已上传图片。</p>
+      {loading ? (
+        <p>正在读取已保存图片...</p>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          style={{
+            marginTop: 12,
+            padding: 12,
+            borderRadius: 8,
+            background: "#fef2f2",
+            color: "#b91c1c",
+            fontSize: 13,
+            overflowWrap: "anywhere",
+          }}
+        >
+          <strong>图片资产列表读取失败</strong>
+          <p style={{ marginBottom: 0 }}>{error}</p>
+          <p style={{ marginBottom: 0 }}>
+            请检查当前 Founder 登录状态和网络连接。此错误不代表订单没有图片。
+          </p>
+        </div>
+      ) : null}
+
+      {notice ? (
+        <p role="status" style={{ color: "#166534" }}>
+          {notice}
+        </p>
+      ) : null}
+
+      {!loading && listLoaded && !error && assets.length === 0 ? (
+        <p style={{ color: "#64748b" }}>
+          当前订单尚无已上传图片。
+        </p>
+      ) : null}
+
+      {!loading && listLoaded && assets.length > 0 ? (
+        <p style={{ color: "#64748b", fontSize: 12 }}>
+          已读取 {assets.length} 张订单图片。
+        </p>
       ) : null}
 
       <div
@@ -258,8 +450,36 @@ export default function SpaceMakeoverImageAssets({
                   display: "block",
                 }}
               />
+            ) : previewErrors[asset.id] ? (
+              <div
+                style={{
+                  height: 150,
+                  padding: 10,
+                  boxSizing: "border-box",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  textAlign: "center",
+                  color: "#b91c1c",
+                  fontSize: 12,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                图片预览失败：{previewErrors[asset.id]}
+              </div>
             ) : (
-              <div style={{ height: 150 }}>加载预览...</div>
+              <div
+                style={{
+                  height: 150,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  color: "#64748b",
+                  fontSize: 12,
+                }}
+              >
+                正在读取预览...
+              </div>
             )}
 
             <figcaption
