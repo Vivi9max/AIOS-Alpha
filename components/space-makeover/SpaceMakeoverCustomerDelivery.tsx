@@ -66,34 +66,117 @@ export default function SpaceMakeoverCustomerDelivery({
   const api =
     `/api/space-makeover/delivery/${encodeURIComponent(orderId)}`;
 
-  async function record(event: "download" | "completed") {
-    await fetch(api, {
+  async function record(event: "completed") {
+    const response = await fetch(api, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+      },
       cache: "no-store",
-      body: JSON.stringify({ token, event }),
+      body: JSON.stringify({
+        token,
+        event,
+      }),
     });
+
+    if (!response.ok) {
+      throw new Error("DELIVERY_EVENT_FAILED");
+    }
+
+    const result = await response.json();
+
+    if (!result.success) {
+      throw new Error("DELIVERY_EVENT_FAILED");
+    }
   }
 
-  async function printReport() {
+  async function downloadPdf() {
     setWorking(true);
+    setNotice("");
 
     try {
-      await record("download");
-      window.print();
-    } catch {
-      setNotice("报告打印功能暂时不可用，请稍后重试。");
+      const url = new URL(
+        `${api}/pdf`,
+        window.location.origin,
+      );
+
+      url.searchParams.set("token", token);
+
+      const response = await fetch(url.toString(), {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+
+        throw new Error(
+          result?.code || "PDF_DOWNLOAD_FAILED",
+        );
+      }
+
+      const contentType =
+        response.headers.get("Content-Type") || "";
+
+      if (!contentType.includes("application/pdf")) {
+        throw new Error("PDF_RESPONSE_INVALID");
+      }
+
+      const blob = await response.blob();
+
+      if (blob.size === 0) {
+        throw new Error("PDF_FILE_EMPTY");
+      }
+
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+
+      anchor.href = objectUrl;
+      anchor.download =
+        `space-makeover-${orderId}-v${version.versionNumber}.pdf`;
+
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 60000);
+
+      setNotice("PDF 已生成，正在下载。");
+    } catch (error) {
+      console.error(
+        "[SpaceMakeover] Customer PDF download failed",
+        error,
+      );
+
+      const message =
+        error instanceof Error ? error.message : "";
+
+      if (message.includes("ACCESS_DENIED")) {
+        setNotice("交付链接已失效或无权访问，请联系服务提供方。");
+      } else if (message.includes("STORAGE")) {
+        setNotice("交付存储服务暂时不可用，请稍后重试。");
+      } else {
+        setNotice("PDF 生成或下载失败，请稍后重试。");
+      }
     } finally {
       setWorking(false);
     }
   }
 
   async function confirmCompleted() {
-    if (!window.confirm("确认已经查看并收到本次正式交付成果？")) {
+    if (
+      !window.confirm(
+        "确认已经查看并收到本次正式交付成果？",
+      )
+    ) {
       return;
     }
 
     setWorking(true);
+    setNotice("");
 
     try {
       await record("completed");
@@ -130,7 +213,11 @@ export default function SpaceMakeoverCustomerDelivery({
         <p style={{ fontSize: 12, color: "#64748b" }}>
           AIOS SPACE MAKEOVER / CUSTOMER DELIVERY
         </p>
-        <h1 style={{ fontSize: 25 }}>空间改造正式交付报告</h1>
+
+        <h1 style={{ fontSize: 25 }}>
+          空间改造正式交付报告
+        </h1>
+
         <p style={{ color: "#64748b", fontSize: 13 }}>
           正式版本 V{version.versionNumber}
           {" · "}
@@ -176,7 +263,8 @@ export default function SpaceMakeoverCustomerDelivery({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gridTemplateColumns:
+                "repeat(auto-fit, minmax(220px, 1fr))",
               gap: 12,
             }}
           >
@@ -191,7 +279,13 @@ export default function SpaceMakeoverCustomerDelivery({
                     borderRadius: 8,
                   }}
                 />
-                <figcaption style={{ fontSize: 12, color: "#64748b" }}>
+
+                <figcaption
+                  style={{
+                    fontSize: 12,
+                    color: "#64748b",
+                  }}
+                >
                   图片 {index + 1}
                 </figcaption>
               </figure>
@@ -223,13 +317,18 @@ export default function SpaceMakeoverCustomerDelivery({
                   <th style={cellStyle}>备注</th>
                 </tr>
               </thead>
+
               <tbody>
                 {version.document.shoppingItems.map((item) => (
                   <tr key={item.id}>
                     <td style={cellStyle}>{item.name}</td>
                     <td style={cellStyle}>{item.specification}</td>
-                    <td style={cellStyle}>{item.quantity} {item.unit}</td>
-                    <td style={cellStyle}>{money(item.unitPriceFen)}</td>
+                    <td style={cellStyle}>
+                      {item.quantity} {item.unit}
+                    </td>
+                    <td style={cellStyle}>
+                      {money(item.unitPriceFen)}
+                    </td>
                     <td style={cellStyle}>{item.note}</td>
                   </tr>
                 ))}
@@ -273,10 +372,10 @@ export default function SpaceMakeoverCustomerDelivery({
         <button
           type="button"
           disabled={working}
-          onClick={() => void printReport()}
+          onClick={() => void downloadPdf()}
           style={buttonStyle}
         >
-          {working ? "处理中..." : "打印 / 保存为 PDF"}
+          {working ? "处理中..." : "下载正式 PDF 报告"}
         </button>
 
         <button
@@ -289,7 +388,11 @@ export default function SpaceMakeoverCustomerDelivery({
         </button>
       </section>
 
-      {notice ? <p role="status">{notice}</p> : null}
+      {notice ? (
+        <p role="status" aria-live="polite">
+          {notice}
+        </p>
+      ) : null}
 
       <style jsx global>{`
         @media print {
