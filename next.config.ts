@@ -16,7 +16,7 @@ const nextConfig: NextConfig = {
     ],
 
     "/api/space-makeover/delivery/[id]/pdf": [
-      "./public/fonts/NotoSansSC-VF.ttf",
+      "./public/fonts/NotoSansSC-Regular.otf",
     ],
   },
 };
