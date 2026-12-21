@@ -1,0 +1,65 @@
+name: Space Makeover v0.6 Lockfile
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: space-makeover-v06-lockfile
+  cancel-in-progress: false
+
+jobs:
+  generate-lockfile:
+    if: github.ref == 'refs/heads/feat/space-makeover-v0-6-pdf-delivery'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout v0.6 branch
+        uses: actions/checkout@v4
+        with:
+          ref: feat/space-makeover-v0-6-pdf-delivery
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Use npm 8 for lockfile v2
+        run: npm install --global npm@8.19.4
+
+      - name: Generate package lock
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Verify dependency lock
+        run: |
+          node -e "
+          const p = require('./package.json');
+          const l = require('./package-lock.json');
+          const deps = {
+            ...p.dependencies,
+            ...p.devDependencies
+          };
+          for (const [name, version] of Object.entries(deps)) {
+            const locked = l.packages?.['']?.dependencies?.[name]
+              ?? l.packages?.['']?.devDependencies?.[name];
+            if (locked !== version) {
+              console.error('Lock mismatch:', name, version, locked);
+              process.exit(1);
+            }
+          }
+          console.log('LOCKFILE_ROOT_DEPENDENCIES_VERIFIED');
+          "
+
+      - name: Commit generated lockfile
+        run: |
+          if git diff --quiet -- package-lock.json; then
+            echo "LOCKFILE_ALREADY_UP_TO_DATE"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "chore: update PDF delivery dependency lockfile"
+            git push origin HEAD:feat/space-makeover-v0-6-pdf-delivery
+          fi
