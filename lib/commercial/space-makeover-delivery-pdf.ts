@@ -303,13 +303,13 @@ export async function generateSpaceMakeoverDeliveryPdf(
       process.cwd(),
       "public",
       "fonts",
-      "NotoSansSC-VF.ttf",
+      "NotoSansSC-Regular.otf",
     ),
   );
 
-  const font = await pdf.embedFont(fontBytes, {
-    subset: true,
-  });
+const font = await pdf.embedFont(fontBytes, {
+  subset: false,
+});
 
   pdf.setTitle(
     `空间改造正式交付报告 V${version.versionNumber}`,
