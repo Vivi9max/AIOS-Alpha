@@ -66,6 +66,9 @@ export default function SpaceMakeoverCustomerDelivery({
   const api =
     `/api/space-makeover/delivery/${encodeURIComponent(orderId)}`;
 
+  const pdfUrl =
+    `${api}/pdf?token=${encodeURIComponent(token)}`;
+
   async function record(event: "completed") {
     const response = await fetch(api, {
       method: "POST",
@@ -87,82 +90,6 @@ export default function SpaceMakeoverCustomerDelivery({
 
     if (!result.success) {
       throw new Error("DELIVERY_EVENT_FAILED");
-    }
-  }
-
-  async function downloadPdf() {
-    setWorking(true);
-    setNotice("");
-
-    try {
-      const url = new URL(
-        `${api}/pdf`,
-        window.location.origin,
-      );
-
-      url.searchParams.set("token", token);
-
-      const response = await fetch(url.toString(), {
-        method: "GET",
-        cache: "no-store",
-        credentials: "same-origin",
-      });
-
-      if (!response.ok) {
-        const result = await response.json().catch(() => null);
-
-        throw new Error(
-          result?.code || "PDF_DOWNLOAD_FAILED",
-        );
-      }
-
-      const contentType =
-        response.headers.get("Content-Type") || "";
-
-      if (!contentType.includes("application/pdf")) {
-        throw new Error("PDF_RESPONSE_INVALID");
-      }
-
-      const blob = await response.blob();
-
-      if (blob.size === 0) {
-        throw new Error("PDF_FILE_EMPTY");
-      }
-
-      const objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-
-      anchor.href = objectUrl;
-      anchor.download =
-        `space-makeover-${orderId}-v${version.versionNumber}.pdf`;
-
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-
-      window.setTimeout(() => {
-        URL.revokeObjectURL(objectUrl);
-      }, 60000);
-
-      setNotice("PDF 已生成，正在下载。");
-    } catch (error) {
-      console.error(
-        "[SpaceMakeover] Customer PDF download failed",
-        error,
-      );
-
-      const message =
-        error instanceof Error ? error.message : "";
-
-      if (message.includes("ACCESS_DENIED")) {
-        setNotice("交付链接已失效或无权访问，请联系服务提供方。");
-      } else if (message.includes("STORAGE")) {
-        setNotice("交付存储服务暂时不可用，请稍后重试。");
-      } else {
-        setNotice("PDF 生成或下载失败，请稍后重试。");
-      }
-    } finally {
-      setWorking(false);
     }
   }
 
@@ -365,18 +292,36 @@ export default function SpaceMakeoverCustomerDelivery({
         style={{
           ...sectionStyle,
           display: "flex",
-          gap: 10,
-          flexWrap: "wrap",
+          flexDirection: "column",
+          gap: 12,
         }}
       >
-        <button
-          type="button"
-          disabled={working}
-          onClick={() => void downloadPdf()}
-          style={buttonStyle}
+        <a
+          href={pdfUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{
+            ...buttonStyle,
+            display: "inline-block",
+            textAlign: "center",
+            textDecoration: "none",
+          }}
         >
-          {working ? "处理中..." : "下载正式 PDF 报告"}
-        </button>
+          下载正式 PDF 报告
+        </a>
+
+        <p
+          style={{
+            fontSize: 13,
+            lineHeight: 1.7,
+            color: "#64748b",
+            margin: 0,
+          }}
+        >
+          iPhone 用户提示：如果 Safari 打开 PDF 预览，
+          请点击页面分享按钮，选择「存储到文件」，
+          即可将正式报告保存到 iPhone 文件 App。
+        </p>
 
         <button
           type="button"
@@ -384,7 +329,7 @@ export default function SpaceMakeoverCustomerDelivery({
           onClick={() => void confirmCompleted()}
           style={buttonStyle}
         >
-          确认收到交付
+          {working ? "处理中..." : "确认收到交付"}
         </button>
       </section>
 
@@ -435,7 +380,7 @@ const cellStyle = {
 const buttonStyle = {
   border: "1px solid #d1d5db",
   borderRadius: 8,
-  padding: "10px 14px",
+  padding: "12px 14px",
   fontWeight: 600,
   background: "#111827",
   color: "#fff",
