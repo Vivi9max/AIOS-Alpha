@@ -24,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
 
       - name: Use npm 8 for lockfile v2
         run: npm install --global npm@8.19.4
@@ -58,7 +58,7 @@ jobs:
             echo "LOCKFILE_ALREADY_UP_TO_DATE"
           else
             git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git config user.email "41898282+users.noreply.github.com"
             git add package-lock.json
             git commit -m "chore: update PDF delivery dependency lockfile"
             git push origin HEAD:feat/space-makeover-v0-6-pdf-delivery
