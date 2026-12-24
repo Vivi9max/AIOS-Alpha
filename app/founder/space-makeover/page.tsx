@@ -570,6 +570,15 @@ export default function SpaceMakeoverPage() {
         >
           全国旧房局部改造与空间优化 · 客户、报价、订单与交付管理
         </p>
+
+　　　　　<p style={{ margin: "12px 0 0" }}>
+          <a
+            href="/founder/space-makeover/operations"
+            style={{ color: "inherit", fontWeight: 600 }}
+          >
+            进入订单经营与交付复盘 →
+          </a>
+        </p>
       </header>
 
       {error ? (
