@@ -225,7 +225,7 @@ export default function SpaceMakeoverOperationsPage() {
           {[
             ["已建复盘", stats?.closeoutRecords ?? 0],
             ["客户已验收", stats?.acceptedOrders ?? 0],
-            ["已登记收款", money(stats?.collectedAmountFen ?? 0)],
+            ["已复盘订单收款", money(stats?.collectedAmountFen ?? 0)],
             ["实际直接成本", money(stats?.actualCostFen ?? 0)],
             ["订单贡献额", money(stats?.contributionFen ?? 0)],
             ["制作总耗时", `${Math.round((stats?.productionMinutes ?? 0) / 60 * 10) / 10} 小时`],
