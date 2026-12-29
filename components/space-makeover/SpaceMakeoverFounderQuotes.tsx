@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { CSSProperties, FormEvent } from "react";
 
 type PackageType = "diagnostic" | "single-space" | "full-plan";
 
@@ -120,7 +121,7 @@ export function SpaceMakeoverFounderQuotes({
     void loadQuotes();
   }, [loadQuotes]);
 
-  async function createQuote(event: React.FormEvent<HTMLFormElement>) {
+  async function createQuote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     setNotice("");
@@ -222,7 +223,7 @@ export function SpaceMakeoverFounderQuotes({
     }
   }
 
-  const inputStyle: React.CSSProperties = {
+  const inputStyle: CSSProperties = {
     width: "100%",
     boxSizing: "border-box",
     padding: "10px 12px",
@@ -233,14 +234,14 @@ export function SpaceMakeoverFounderQuotes({
     fontSize: 14,
   };
 
-  const labelStyle: React.CSSProperties = {
+  const labelStyle: CSSProperties = {
     display: "block",
     fontSize: 13,
     fontWeight: 600,
     marginBottom: 6,
   };
 
-  const buttonStyle: React.CSSProperties = {
+  const buttonStyle: CSSProperties = {
     border: "1px solid var(--border, #d1d5db)",
     borderRadius: 8,
     padding: "9px 13px",
