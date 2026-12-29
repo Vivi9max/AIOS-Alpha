@@ -12,6 +12,8 @@ import type {
   FormEvent,
 } from "react";
 
+import { SpaceMakeoverFounderQuotes } from "@/components/space-makeover/SpaceMakeoverFounderQuotes";
+
 type SpaceMakeoverPackage =
   | "diagnostic"
   | "single-space"
@@ -571,7 +573,7 @@ export default function SpaceMakeoverPage() {
           全国旧房局部改造与空间优化 · 客户、报价、订单与交付管理
         </p>
 
-　　　　　<p style={{ margin: "12px 0 0" }}>
+        <p style={{ margin: "12px 0 0" }}>
           <a
             href="/founder/space-makeover/operations"
             style={{ color: "inherit", fontWeight: 600 }}
@@ -1063,7 +1065,7 @@ export default function SpaceMakeoverPage() {
             >
               打开交付工作台
             </a>
-            
+
             <button
               type="button"
               style={buttonStyle}
@@ -1196,6 +1198,12 @@ export default function SpaceMakeoverPage() {
               </button>
             </div>
           </form>
+
+          <SpaceMakeoverFounderQuotes
+            orderId={selectedRecord.id}
+            initialPackage={selectedRecord.packageType}
+            initialAmountFen={selectedRecord.quotedAmountFen}
+          />
 
           <p
             style={{
