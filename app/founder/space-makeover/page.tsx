@@ -1258,27 +1258,11 @@ export default function SpaceMakeoverPage() {
               </button>
             </div>
           </form>
-          
+
           <section
             id="space-makeover-quote-workspace"
             style={{ marginTop: 18, scrollMarginTop: 20 }}
           >
-            <h3 style={{ fontSize: 17, margin: "0 0 8px" }}>
-              正式报价与客户确认
-            </h3>
-
-            <p
-              style={{
-                fontSize: 12,
-                color: "#64748b",
-                lineHeight: 1.6,
-                margin: "0 0 10px",
-              }}
-            >
-              当前客户：{selectedRecord.customerName} · {selectedRecord.city}
-              。报价和确认记录自动关联此订单。
-            </p>
-
             <SpaceMakeoverFounderQuotes
               orderId={selectedRecord.id}
               initialPackage={selectedRecord.packageType}
