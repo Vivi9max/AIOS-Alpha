@@ -11,14 +11,18 @@ export default async function SpaceMakeoverQuotePage({
   params,
   searchParams,
 }: PageProps) {
-  const [{ id }, query] = await Promise.all([
-    params,
-    searchParams,
-  ]);
+  const [{ id }, query] = await Promise.all([params, searchParams]);
 
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-8">
-      <div className="mx-auto w-full max-w-2xl">
+    <main
+      style={{
+        minHeight: "100vh",
+        boxSizing: "border-box",
+        background: "#f8fafc",
+        padding: "24px 14px 40px",
+      }}
+    >
+      <div style={{ width: "100%", maxWidth: 680, margin: "0 auto" }}>
         <SpaceMakeoverCustomerQuote
           orderId={id}
           token={query.token ?? ""}
