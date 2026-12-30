@@ -13,6 +13,7 @@ import type {
 } from "react";
 
 import { SpaceMakeoverFounderQuotes } from "@/components/space-makeover/SpaceMakeoverFounderQuotes";
+import SpaceMakeoverCommunicationAssistant from "@/components/space-makeover/SpaceMakeoverCommunicationAssistant";
 
 type SpaceMakeoverPackage =
   | "diagnostic"
@@ -1108,6 +1109,7 @@ export default function SpaceMakeoverPage() {
               gap: 12,
               alignItems: "center",
               marginBottom: 14,
+              flexWrap: "wrap",
             }}
           >
             <h2 style={{ fontSize: 18, margin: 0 }}>
@@ -1270,6 +1272,15 @@ export default function SpaceMakeoverPage() {
             />
           </section>
 
+          <SpaceMakeoverCommunicationAssistant
+            customerName={selectedRecord.customerName}
+            city={selectedRecord.city}
+            spaceType={selectedRecord.spaceType}
+            goals={selectedRecord.goals}
+            quotedAmountFen={selectedRecord.quotedAmountFen}
+            stage={selectedRecord.stage}
+          />
+
           <p
             style={{
               fontSize: 12,
@@ -1303,7 +1314,7 @@ export default function SpaceMakeoverPage() {
           涉及相关事项必须由具备相应资质的专业人员现场核查。
         </p>
         <p style={{ margin: "6px 0 0" }}>
-          当前版本不包含客户照片上传、自动联系客户或在线支付功能。
+          当前版本不包含自动联系客户或在线支付功能。
         </p>
       </footer>
     </main>
