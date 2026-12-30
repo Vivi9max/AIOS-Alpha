@@ -1,10 +1,12 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+
 import {
   isFounderConfigured,
   isFounderRequest,
 } from "@/lib/founder/auth";
+
 import {
   createSpaceMakeoverDeliveryVersion,
   listSpaceMakeoverDeliveryVersions,
@@ -34,14 +36,20 @@ function respond(
 function authorize(request: NextRequest) {
   if (!isFounderConfigured()) {
     return respond(
-      { success: false, code: "FOUNDER_ACCESS_NOT_CONFIGURED" },
+      {
+        success: false,
+        code: "FOUNDER_ACCESS_NOT_CONFIGURED",
+      },
       503,
     );
   }
 
   if (!isFounderRequest(request)) {
     return respond(
-      { success: false, code: "FOUNDER_AUTH_REQUIRED" },
+      {
+        success: false,
+        code: "FOUNDER_AUTH_REQUIRED",
+      },
       401,
     );
   }
@@ -55,14 +63,33 @@ function mapError(error: unknown) {
     : "SPACE_MAKEOVER_VERSION_FAILED";
 
   if (code === "SPACE_MAKEOVER_RECORD_NOT_FOUND") {
-    return respond({ success: false, code }, 404);
+    return respond(
+      { success: false, code },
+      404,
+    );
+  }
+
+  if (
+    code.startsWith("SPACE_MAKEOVER_AGENT_")
+  ) {
+    return respond(
+      {
+        success: false,
+        code,
+        designMayStart: false,
+      },
+      409,
+    );
   }
 
   if (
     code.includes("REDIS_REQUIRED") ||
     code.includes("REDIS_UNAVAILABLE")
   ) {
-    return respond({ success: false, code }, 503);
+    return respond(
+      { success: false, code },
+      503,
+    );
   }
 
   if (
@@ -70,11 +97,17 @@ function mapError(error: unknown) {
     code.includes("DOCUMENT_CHANGED") ||
     code.includes("ALREADY_ARCHIVED")
   ) {
-    return respond({ success: false, code }, 409);
+    return respond(
+      { success: false, code },
+      409,
+    );
   }
 
   if (code.includes("IMAGE_NOT_OWNED")) {
-    return respond({ success: false, code }, 422);
+    return respond(
+      { success: false, code },
+      422,
+    );
   }
 
   if (
@@ -83,10 +116,16 @@ function mapError(error: unknown) {
     code.includes("DUPLICATE_IMAGE") ||
     code.includes("VERSION_LIMIT")
   ) {
-    return respond({ success: false, code }, 400);
+    return respond(
+      { success: false, code },
+      400,
+    );
   }
 
-  return respond({ success: false, code }, 500);
+  return respond(
+    { success: false, code },
+    500,
+  );
 }
 
 export async function GET(
@@ -94,11 +133,14 @@ export async function GET(
   context: RouteContext,
 ) {
   const authError = authorize(request);
+
   if (authError) return authError;
 
   try {
     const { id } = await context.params;
-    const state = await listSpaceMakeoverDeliveryVersions(id);
+
+    const state =
+      await listSpaceMakeoverDeliveryVersions(id);
 
     return respond({
       success: true,
@@ -115,15 +157,22 @@ export async function POST(
   context: RouteContext,
 ) {
   const authError = authorize(request);
+
   if (authError) return authError;
 
   const length = Number(
     request.headers.get("content-length") ?? "0",
   );
 
-  if (Number.isFinite(length) && length > 4096) {
+  if (
+    Number.isFinite(length) &&
+    length > 4096
+  ) {
     return respond(
-      { success: false, code: "REQUEST_TOO_LARGE" },
+      {
+        success: false,
+        code: "REQUEST_TOO_LARGE",
+      },
       413,
     );
   }
@@ -134,7 +183,10 @@ export async function POST(
     body = await request.json();
   } catch {
     return respond(
-      { success: false, code: "INVALID_JSON" },
+      {
+        success: false,
+        code: "INVALID_JSON",
+      },
       400,
     );
   }
@@ -145,7 +197,10 @@ export async function POST(
     Array.isArray(body)
   ) {
     return respond(
-      { success: false, code: "INVALID_BODY" },
+      {
+        success: false,
+        code: "INVALID_BODY",
+      },
       400,
     );
   }
@@ -157,7 +212,10 @@ export async function POST(
     !Number.isSafeInteger(input.expectedDocumentRevision)
   ) {
     return respond(
-      { success: false, code: "INVALID_REVISION" },
+      {
+        success: false,
+        code: "INVALID_REVISION",
+      },
       400,
     );
   }
@@ -165,17 +223,21 @@ export async function POST(
   try {
     const { id } = await context.params;
 
-    const version = await createSpaceMakeoverDeliveryVersion(
-      id,
-      Number(input.expectedArchiveRevision),
-      Number(input.expectedDocumentRevision),
-    );
+    const version =
+      await createSpaceMakeoverDeliveryVersion(
+        id,
+        Number(input.expectedArchiveRevision),
+        Number(input.expectedDocumentRevision),
+      );
 
-    return respond({
-      success: true,
-      code: "SPACE_MAKEOVER_VERSION_ARCHIVED",
-      version,
-    }, 201);
+    return respond(
+      {
+        success: true,
+        code: "SPACE_MAKEOVER_VERSION_ARCHIVED",
+        version,
+      },
+      201,
+    );
   } catch (error) {
     return mapError(error);
   }
