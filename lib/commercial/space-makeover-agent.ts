@@ -31,16 +31,11 @@ export interface SpaceMakeoverAgentState {
   reason: string;
 }
 
-function latestQuote(
-  quotes: SpaceMakeoverQuote[],
-): SpaceMakeoverQuote | null {
-  return [...quotes].sort(
-    (a, b) => b.version - a.version,
-  )[0] ?? null;
-}
-
-async function loadOrder(orderId: string) {
+async function loadOrder(
+  orderId: string,
+): Promise<SpaceMakeoverRecord> {
   const records = await listSpaceMakeoverRecords();
+
   const order = records.find(
     (record) => record.id === orderId,
   );
@@ -52,9 +47,24 @@ async function loadOrder(orderId: string) {
   return order;
 }
 
-async function loadLatestQuote(orderId: string) {
+async function loadLatestQuote(
+  orderId: string,
+): Promise<SpaceMakeoverQuote | null> {
   const quotes = await listSpaceMakeoverQuotes(orderId);
-  return latestQuote(quotes);
+
+  return quotes[0] ?? null;
+}
+
+function isFullyPaid(
+  order: SpaceMakeoverRecord,
+  quote: SpaceMakeoverQuote,
+): boolean {
+  return (
+    quote.amountFen > 0 &&
+    order.quotedAmountFen === quote.amountFen &&
+    order.paymentStatus === "paid" &&
+    order.paidAmountFen >= quote.amountFen
+  );
 }
 
 export async function syncAcceptedSpaceMakeoverQuote(
@@ -102,21 +112,26 @@ export async function syncAcceptedSpaceMakeoverQuote(
     );
   }
 
-  const stage =
-    order.paymentStatus === "paid"
+  const nextStage =
+    order.stage === "delivered" ||
+    order.stage === "closed"
       ? order.stage
-      : "awaiting-payment";
+      : isFullyPaid(order, quote)
+        ? "in-progress"
+        : "awaiting-payment";
 
   const updated = await updateSpaceMakeoverRecord(
     orderId,
     {
       quotedAmountFen: quote.amountFen,
-      stage,
+      stage: nextStage,
     },
   );
 
   if (!updated) {
-    throw new Error("SPACE_MAKEOVER_RECORD_NOT_FOUND");
+    throw new Error(
+      "SPACE_MAKEOVER_RECORD_NOT_FOUND",
+    );
   }
 
   return {
@@ -126,7 +141,8 @@ export async function syncAcceptedSpaceMakeoverQuote(
       0,
       quote.amountFen - updated.paidAmountFen,
     ),
-    designMayStart: false,
+    paymentVerified: isFullyPaid(updated, quote),
+    designMayStart: isFullyPaid(updated, quote),
   };
 }
 
@@ -146,6 +162,12 @@ export async function recordSpaceMakeoverManualPayment(
     );
   }
 
+  if (quote.amountFen <= 0) {
+    throw new Error(
+      "SPACE_MAKEOVER_AGENT_INVALID_QUOTE_AMOUNT",
+    );
+  }
+
   if (order.quotedAmountFen !== quote.amountFen) {
     throw new Error(
       "SPACE_MAKEOVER_AGENT_QUOTE_NOT_SYNCED",
@@ -154,7 +176,7 @@ export async function recordSpaceMakeoverManualPayment(
 
   if (
     !Number.isSafeInteger(amountFen) ||
-    amountFen < 0 ||
+    amountFen < order.paidAmountFen ||
     amountFen > quote.amountFen
   ) {
     throw new Error(
@@ -174,22 +196,13 @@ export async function recordSpaceMakeoverManualPayment(
 
   const fullyPaid = amountFen >= quote.amountFen;
 
-  let stage = fullyPaid
-    ? "in-progress"
-    : "awaiting-payment";
-
-  if (
+  const nextStage =
     order.stage === "delivered" ||
     order.stage === "closed"
-  ) {
-    if (!fullyPaid) {
-      throw new Error(
-        "SPACE_MAKEOVER_AGENT_CLOSED_ORDER_PAYMENT_CONFLICT",
-      );
-    }
-
-    stage = order.stage;
-  }
+      ? order.stage
+      : fullyPaid
+        ? "in-progress"
+        : "awaiting-payment";
 
   const updated = await updateSpaceMakeoverRecord(
     orderId,
@@ -197,22 +210,29 @@ export async function recordSpaceMakeoverManualPayment(
       quotedAmountFen: quote.amountFen,
       paidAmountFen: amountFen,
       paymentNote: note,
-      stage,
+      stage: nextStage,
     },
   );
 
   if (!updated) {
-    throw new Error("SPACE_MAKEOVER_RECORD_NOT_FOUND");
+    throw new Error(
+      "SPACE_MAKEOVER_RECORD_NOT_FOUND",
+    );
   }
+
+  const paymentVerified = isFullyPaid(
+    updated,
+    quote,
+  );
 
   return {
     order: updated,
-    paymentVerified:
-      updated.paymentStatus === "paid" &&
-      updated.paidAmountFen >= quote.amountFen,
-    canStartDesign:
-      updated.paymentStatus === "paid" &&
-      updated.paidAmountFen >= quote.amountFen,
+    paymentVerified,
+    canStartDesign: paymentVerified,
+    paymentRequiredFen: Math.max(
+      0,
+      quote.amountFen - updated.paidAmountFen,
+    ),
   };
 }
 
@@ -230,21 +250,18 @@ export async function assertSpaceMakeoverDesignAllowed(
     );
   }
 
-  if (
-    order.quotedAmountFen !== quote.amountFen
-  ) {
+  if (!isFullyPaid(order, quote)) {
     throw new Error(
-      "SPACE_MAKEOVER_AGENT_QUOTE_NOT_SYNCED",
+      "SPACE_MAKEOVER_AGENT_PAYMENT_REQUIRED",
     );
   }
 
   if (
-    quote.amountFen <= 0 ||
-    order.paymentStatus !== "paid" ||
-    order.paidAmountFen < quote.amountFen
+    order.stage === "closed" ||
+    order.stage === "delivered"
   ) {
     throw new Error(
-      "SPACE_MAKEOVER_AGENT_PAYMENT_REQUIRED",
+      "SPACE_MAKEOVER_AGENT_ORDER_CLOSED",
     );
   }
 }
@@ -258,48 +275,40 @@ export async function getSpaceMakeoverAgentState(
   ]);
 
   const paymentVerified =
-    Boolean(quote) &&
-    order.paymentStatus === "paid" &&
-    order.paidAmountFen >= order.quotedAmountFen &&
-    order.quotedAmountFen === quote?.amountFen;
+    quote !== null && isFullyPaid(order, quote);
 
   let action: SpaceMakeoverAgentAction;
   let reason: string;
 
-  if (
-    order.stage === "closed" ||
-    order.stage === "delivered"
-  ) {
+  if (order.stage === "closed") {
+    action = "CLOSED";
+    reason = "订单已经关闭。";
+  } else if (order.stage === "delivered") {
     action = "CUSTOMER_ACCEPTANCE";
-    reason = "订单已交付或关闭，等待后续验收处理。";
+    reason = "交付已经完成，等待客户验收或后续处理。";
   } else if (!quote) {
     action = "CREATE_QUOTE";
-    reason = "尚无正式报价。";
+    reason = "尚未创建正式报价。";
   } else if (quote.decision === "pending") {
     action = "WAIT_CUSTOMER_CONFIRMATION";
-    reason = "正式报价已发出，等待客户确认。";
+    reason = "正式报价已创建，等待客户确认。";
   } else if (
     quote.decision === "revision-requested"
   ) {
     action = "REVISE_QUOTE";
-    reason = "客户提出了报价修改意见。";
+    reason = "客户提出报价修改意见，需要创建新版本。";
   } else if (quote.decision !== "accepted") {
     action = "CREATE_QUOTE";
-    reason = "当前报价不可继续使用，需要创建新版本。";
+    reason = "当前报价不可继续使用，需要创建新报价。";
   } else if (!paymentVerified) {
     action = "VERIFY_PAYMENT";
-    reason = "报价已接受，等待人工核实足额到账。";
+    reason = "报价已确认，等待人工核实实际到账。";
   } else if (order.stage === "review") {
     action = "CUSTOMER_ACCEPTANCE";
     reason = "方案已进入客户验收阶段。";
-  } else if (
-    order.stage === "in-progress"
-  ) {
-    action = "CONTINUE_DELIVERY";
-    reason = "收款已核实，可以继续设计和交付。";
   } else {
-    action = "START_DESIGN";
-    reason = "报价和收款条件均已满足，可以开始设计。";
+    action = "CONTINUE_DELIVERY";
+    reason = "报价和足额收款均已核实，可以继续设计与交付。";
   }
 
   return {
