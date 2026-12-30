@@ -389,24 +389,40 @@ export default function SpaceMakeoverPage() {
       return;
     }
 
+    const previousPaid = selectedRecord.paidAmountFen;
+    const nextPaid = Math.round(paid * 100);
+    const paymentChanged = nextPaid !== previousPaid;
+
     setSaving(true);
     setError("");
     setNotice("");
 
     try {
+      const updates: Record<string, unknown> = {
+        stage: editForm.stage,
+        quotedAmountFen: Math.round(quoted * 100),
+        paymentNote: editForm.paymentNote,
+        deliveryNote: editForm.deliveryNote,
+      };
+
+      // Only submit payment when the amount actually changes.
+      // Ordinary order edits must not trigger payment verification.
+      if (paymentChanged) {
+        updates.paidAmountFen = nextPaid;
+      }
+
       await apiRequest("POST", {
         mode: "update",
         id: selectedRecord.id,
-        updates: {
-          stage: editForm.stage,
-          quotedAmountFen: Math.round(quoted * 100),
-          paidAmountFen: Math.round(paid * 100),
-          paymentNote: editForm.paymentNote,
-          deliveryNote: editForm.deliveryNote,
-        },
+        updates,
       });
 
-      setNotice("订单信息已更新。");
+      setNotice(
+        paymentChanged
+          ? "收款信息已提交核实，订单数据已更新。"
+          : "订单信息已更新。",
+      );
+
       await loadRecords();
     } catch (err) {
       setError(
