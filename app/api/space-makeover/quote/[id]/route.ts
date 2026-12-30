@@ -7,6 +7,10 @@ import {
   getPublicSpaceMakeoverQuote,
 } from "@/lib/commercial/space-makeover-quotes";
 
+import {
+  syncAcceptedSpaceMakeoverQuote,
+} from "@/lib/commercial/space-makeover-agent";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -54,26 +58,34 @@ function mapError(error: unknown) {
   }
 
   if (
-    code.includes("STORAGE_UNAVAILABLE")
+    code.startsWith("SPACE_MAKEOVER_AGENT_")
   ) {
+    return respond(
+      {
+        success: false,
+        code,
+        paymentStatus: "NOT_VERIFIED",
+        designMayStart: false,
+      },
+      409,
+    );
+  }
+
+  if (code.includes("STORAGE_UNAVAILABLE")) {
     return respond(
       { success: false, code },
       503,
     );
   }
 
-  if (
-    code.includes("CONCURRENT_UPDATE")
-  ) {
+  if (code.includes("CONCURRENT_UPDATE")) {
     return respond(
       { success: false, code },
       409,
     );
   }
 
-  if (
-    code.includes("STORAGE_CORRUPTED")
-  ) {
+  if (code.includes("STORAGE_CORRUPTED")) {
     return respond(
       { success: false, code },
       500,
@@ -129,6 +141,7 @@ export async function GET(
       quote,
       paymentRequiredBeforeDesign: true,
       paymentVerified: false,
+      designMayStart: false,
     });
   } catch (error) {
     return mapError(error);
@@ -212,21 +225,46 @@ export async function POST(
   try {
     const { id } = await context.params;
 
-    const quote = await decideSpaceMakeoverQuote(
+    let quote = await decideSpaceMakeoverQuote(
       id,
       token,
       decision,
       message,
     );
 
+    // An identical retry is safe. This also recovers when the
+    // quote decision succeeded but the order sync previously failed.
     if (!quote) {
-      return respond(
-        {
-          success: false,
-          code: "SPACE_MAKEOVER_QUOTE_INVALID_EXPIRED_OR_ALREADY_DECIDED",
-        },
-        409,
+      const existing = await getPublicSpaceMakeoverQuote(
+        id,
+        token,
       );
+
+      if (
+        !existing ||
+        existing.decision !== decision
+      ) {
+        return respond(
+          {
+            success: false,
+            code:
+              "SPACE_MAKEOVER_QUOTE_INVALID_EXPIRED_OR_ALREADY_DECIDED",
+          },
+          409,
+        );
+      }
+
+      quote = existing;
+    }
+
+    let agentResult = null;
+
+    if (decision === "accepted") {
+      agentResult =
+        await syncAcceptedSpaceMakeoverQuote(
+          id,
+          quote.id,
+        );
     }
 
     return respond({
@@ -236,10 +274,22 @@ export async function POST(
           ? "SPACE_MAKEOVER_QUOTE_ACCEPTED"
           : "SPACE_MAKEOVER_QUOTE_REVISION_REQUESTED",
       quote,
-      paymentStatus: "NOT_VERIFIED",
-      designMayStart: false,
+      orderSync: agentResult
+        ? "COMPLETED"
+        : "NOT_REQUIRED",
+      paymentStatus:
+        agentResult?.order.paymentStatus ??
+        "NOT_VERIFIED",
+      paymentRequiredFen:
+        agentResult?.paymentRequiredFen ?? null,
+      paymentVerified:
+        agentResult?.paymentVerified ?? false,
+      designMayStart:
+        agentResult?.designMayStart ?? false,
       nextStep:
-        "Founder must independently verify payment before design work starts.",
+        decision === "accepted"
+          ? "Founder must independently verify actual payment before design work starts."
+          : "Founder must review the requested quotation changes.",
       externalSideEffectExecuted: false,
     });
   } catch (error) {
