@@ -583,6 +583,66 @@ export default function SpaceMakeoverPage() {
         </p>
       </header>
 
+      <section style={{ ...cardStyle, marginBottom: 18 }}>
+        <h2 style={{ fontSize: 17, margin: "0 0 6px" }}>
+          空间改造服务报价
+        </h2>
+        <p style={{ fontSize: 13, color: "#64748b", margin: "0 0 12px" }}>
+          选择客户，即可创建报价、查看客户确认和报价历史。
+        </p>
+
+        <label>
+          <span style={labelStyle}>选择报价客户</span>
+          <select
+            value={selectedId}
+            onChange={(event) => {
+              const record = records.find(
+                (item) => item.id === event.target.value,
+              );
+
+              if (record) {
+                openRecord(record);
+              } else {
+                setSelectedId("");
+                setEditForm(null);
+              }
+            }}
+            style={inputStyle}
+            disabled={loading || records.length === 0}
+          >
+            <option value="">请选择一笔客户订单</option>
+            {records.map((record) => (
+              <option key={record.id} value={record.id}>
+                {record.customerName} · {record.city} · {record.spaceType}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {selectedRecord ? (
+          <a
+            href="#space-makeover-quote-workspace"
+            style={{
+              ...primaryButtonStyle,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              textDecoration: "none",
+              marginTop: 12,
+              boxSizing: "border-box",
+            }}
+          >
+            管理 {selectedRecord.customerName} 的报价 ↓
+          </a>
+        ) : (
+          <p style={{ fontSize: 12, color: "#64748b", margin: "10px 0 0" }}>
+            {records.length === 0
+              ? "先创建客户记录，报价将自动关联订单。"
+              : "选择客户订单后即可进入报价工作区。"}
+          </p>
+        )}
+      </section>
+
       {error ? (
         <div
           role="alert"
@@ -1198,12 +1258,33 @@ export default function SpaceMakeoverPage() {
               </button>
             </div>
           </form>
+          
+          <section
+            id="space-makeover-quote-workspace"
+            style={{ marginTop: 18, scrollMarginTop: 20 }}
+          >
+            <h3 style={{ fontSize: 17, margin: "0 0 8px" }}>
+              正式报价与客户确认
+            </h3>
 
-          <SpaceMakeoverFounderQuotes
-            orderId={selectedRecord.id}
-            initialPackage={selectedRecord.packageType}
-            initialAmountFen={selectedRecord.quotedAmountFen}
-          />
+            <p
+              style={{
+                fontSize: 12,
+                color: "#64748b",
+                lineHeight: 1.6,
+                margin: "0 0 10px",
+              }}
+            >
+              当前客户：{selectedRecord.customerName} · {selectedRecord.city}
+              。报价和确认记录自动关联此订单。
+            </p>
+
+            <SpaceMakeoverFounderQuotes
+              orderId={selectedRecord.id}
+              initialPackage={selectedRecord.packageType}
+              initialAmountFen={selectedRecord.quotedAmountFen}
+            />
+          </section>
 
           <p
             style={{
