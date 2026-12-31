@@ -14,6 +14,7 @@ type Props = {
 type Knowledge = {
   id: string;
   version: number;
+  revokedAt: number | null;
   kind:
     | "CUSTOMER_PATTERN"
     | "QUOTE_PATTERN"
