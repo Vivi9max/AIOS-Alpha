@@ -230,10 +230,23 @@ function buildReply(
   const customer = props.customerName || "您好";
 
   const safetyWords = [
+    "承重",
     "承重墙",
     "拆墙",
+    "拆掉墙",
+    "拆除墙",
+    "拆掉",
+    "拆除",
     "砸墙",
+    "打通墙",
+    "开门洞",
+    "开洞",
+    "墙能不能拆",
+    "墙可以拆",
+    "这面墙",
+    "那面墙",
     "墙体结构",
+    "结构安全",
     "梁",
     "柱",
     "燃气",
@@ -244,7 +257,6 @@ function buildReply(
     "漏水",
     "防水施工",
     "消防",
-    "结构安全",
   ];
 
   let result: Omit<Result, "knowledgeUsed">;
