@@ -14,6 +14,7 @@ import {
   approveSpaceMakeoverLearningCandidate,
   rejectSpaceMakeoverLearningCandidate,
   revokeSpaceMakeoverApprovedKnowledge,
+  recordSpaceMakeoverKnowledgeUse,
 } from "@/lib/commercial/space-makeover-learning";
 
 export const dynamic = "force-dynamic";
@@ -101,6 +102,18 @@ function mapError(error: unknown) {
         code,
       },
       404,
+    );
+  }
+
+  if (
+    code === "SPACE_MAKEOVER_LEARNING_KNOWLEDGE_NOT_ACTIVE"
+  ) {
+    return respond(
+      {
+        success: false,
+        code,
+      },
+      409,
     );
   }
 
@@ -266,6 +279,18 @@ export async function POST(
       });
     }
 
+    if (mode === "use") {
+      const used =
+        await recordSpaceMakeoverKnowledgeUse(id);
+
+      return respond({
+        success: true,
+        code: "SPACE_MAKEOVER_LEARNING_USE_RECORDED",
+        used,
+        externalSideEffectExecuted: false,
+      });
+    }
+
     return respond(
       {
         success: false,
@@ -274,6 +299,7 @@ export async function POST(
           "approve",
           "reject",
           "revoke",
+          "use",
         ],
       },
       400,
