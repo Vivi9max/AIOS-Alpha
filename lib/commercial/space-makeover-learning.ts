@@ -73,6 +73,8 @@ export interface SpaceMakeoverApprovedKnowledge {
   revokedAt: number | null;
   useCount: number;
   lastUsedAt: number | null;
+  activation?: "automatic" | "manual";
+  activationReason?: string;
 }
 
 interface LearningState {
@@ -94,8 +96,7 @@ export interface SpaceMakeoverLearningOverview {
   generatedAt: number;
 }
 
-const STORAGE_KEY =
-  "aios:founder:space-makeover:learning";
+const STORAGE_KEY = "aios:founder:space-makeover:learning";
 
 const MAX_CANDIDATES = 200;
 const MAX_KNOWLEDGE = 300;
@@ -201,9 +202,7 @@ async function assertReady(): Promise<void> {
 async function readState(): Promise<LearningState> {
   await assertReady();
 
-  const stored = await storage.get<unknown>(
-    STORAGE_KEY,
-  );
+  const stored = await storage.get<unknown>(STORAGE_KEY);
 
   return normalizeState(stored);
 }
@@ -555,10 +554,107 @@ function aggregateCustomerPattern(
     summary:
       `已有 ${items.length} 笔订单涉及“${spaceType}”。这只是订单分类的重复出现，不代表已经验证市场规模或客户偏好。`,
     recommendation:
-      `建议将“${spaceType}”整理为案例模板方向，而不是通用设计规则。模板应逐单记录房间长宽高、门窗位置、现有家具尺寸、主要收纳需求、预算上限和客户优先目标。资料缺失时先向客户补充确认。模板只用于整理布局备选、收纳分区和家具尺寸核对清单，不得直接复制其他订单的布局、商品或价格。后续结合真实订单的客户采纳情况、交付验收、实际成本和修改记录持续验证，再决定是否形成正式知识。`,
+      `建议将“${spaceType}”整理为案例模板方向，而不是通用设计规则。模板应逐单记录房间长宽高、门窗位置、现有家具尺寸、主要收纳需求、预算上限和客户优先目标。资料缺失时先向客户补充确认。模板只用于整理布局备选、收纳分区和家具尺寸核对清单，不得直接复制其他客户的布局、商品或价格。后续结合真实订单的客户采纳情况、交付验收、实际成本和修改记录持续验证，再决定是否形成正式知识。`,
     metrics,
     sources: items.map(makeSource),
   });
+}
+
+/**
+ * 低风险自动启用门槛。
+ * 自动知识只用于内部检查、资料整理和辅助参考，
+ * 不得修改报价、付款、退款、合同、客户承诺或专业安全规则。
+ */
+function getAutomaticActivationReason(
+  candidate: SpaceMakeoverLearningCandidate,
+): string | null {
+  const metrics = candidate.metrics;
+
+  switch (candidate.kind) {
+    case "INPUT_QUALITY": {
+      const missingCount =
+        metrics.missingDimensionsCount +
+        metrics.missingBudgetCount +
+        metrics.missingStyleCount;
+
+      if (
+        metrics.sampleCount >= 5 &&
+        missingCount >= 3
+      ) {
+        return "至少5笔订单形成资料完整性样本，发现重复缺失项；仅用于资料检查和补充提问。";
+      }
+
+      return null;
+    }
+
+    case "QUOTE_PATTERN":
+      if (
+        metrics.sampleCount >= 5 &&
+        metrics.quoteRevisionRequests >= 2
+      ) {
+        return "至少5笔订单中出现重复报价修改情况；仅用于报价信息完整性检查，不自动接受或修改报价。";
+      }
+
+      return null;
+
+    case "DELIVERY_PATTERN":
+      if (
+        metrics.deliveredCount >= 3 &&
+        metrics.archivedDeliveryCount >= 3
+      ) {
+        return "至少3笔完成交付并形成归档记录；仅用于交付检查清单，不代表客户已验收。";
+      }
+
+      return null;
+
+    case "CUSTOMER_PATTERN":
+      if (
+        metrics.sampleCount >= 5 &&
+        metrics.deliveredCount >= 3
+      ) {
+        return "至少5笔同类空间订单，其中3笔已完成交付；仅启用案例整理参考，不直接复制设计或价格。";
+      }
+
+      return null;
+
+    default:
+      return null;
+  }
+}
+
+function createAutomaticKnowledge(
+  candidate: SpaceMakeoverLearningCandidate,
+  previousKnowledge: SpaceMakeoverApprovedKnowledge[],
+  reason: string,
+): SpaceMakeoverApprovedKnowledge {
+  const previousVersions = previousKnowledge.filter(
+    (item) => item.candidateId === candidate.id,
+  );
+
+  const version =
+    previousVersions.reduce(
+      (max, item) => Math.max(max, item.version),
+      0,
+    ) + 1;
+
+  const now = Date.now();
+
+  return {
+    id: `smk-${randomUUID()}`,
+    candidateId: candidate.id,
+    version,
+    kind: candidate.kind,
+    title: candidate.title,
+    rule: candidate.recommendation,
+    metrics: { ...candidate.metrics },
+    sourceCount: candidate.sources.length,
+    approvedAt: now,
+    revokedAt: null,
+    useCount: 0,
+    lastUsedAt: null,
+    activation: "automatic",
+    activationReason: reason,
+  };
 }
 
 function mergePendingCandidate(
@@ -596,9 +692,71 @@ export async function generateSpaceMakeoverLearningCandidates() {
   let added = 0;
   let refreshed = 0;
   let existing = 0;
+  let autoActivated = 0;
+  let heldForReview = 0;
 
   const state = await mutateState((current) => {
+    added = 0;
+    refreshed = 0;
+    existing = 0;
+    autoActivated = 0;
+    heldForReview = 0;
+
     const candidates = [...current.candidates];
+    const knowledge = [...current.knowledge];
+
+    function prepareCandidate(
+      candidate: SpaceMakeoverLearningCandidate,
+    ): SpaceMakeoverLearningCandidate {
+      const wasRevoked = current.candidates.some(
+        (item) =>
+          item.fingerprint === candidate.fingerprint &&
+          item.status === "revoked",
+      );
+
+      if (wasRevoked) {
+        heldForReview += 1;
+
+        return {
+          ...candidate,
+          reviewNote:
+            "此前同类知识曾被撤销。本次仅重新观察，不自动启用；需要重新评估后才能改变状态。",
+        };
+      }
+
+      const reason =
+        getAutomaticActivationReason(candidate);
+
+      if (!reason) {
+        return candidate;
+      }
+
+      if (knowledge.length >= MAX_KNOWLEDGE) {
+        heldForReview += 1;
+
+        return {
+          ...candidate,
+          reviewNote:
+            "已达到知识存储安全上限，暂不自动启用。现有知识不会被覆盖。",
+        };
+      }
+
+      const approved = createAutomaticKnowledge(
+        candidate,
+        knowledge,
+        reason,
+      );
+
+      knowledge.push(approved);
+      autoActivated += 1;
+
+      return {
+        ...candidate,
+        status: "approved",
+        reviewedAt: approved.approvedAt,
+        reviewNote: `自动启用：${reason}`,
+      };
+    }
 
     for (const candidate of generated) {
       const matchIndex = candidates.findIndex(
@@ -611,11 +769,15 @@ export async function generateSpaceMakeoverLearningCandidates() {
         const match = candidates[matchIndex];
 
         if (match.status === "pending") {
-          candidates[matchIndex] =
+          const refreshedCandidate =
             mergePendingCandidate(match, candidate);
+
+          candidates[matchIndex] =
+            prepareCandidate(refreshedCandidate);
+
           refreshed += 1;
         } else {
-          // Approved and rejected candidates remain immutable.
+          // 已批准和已拒绝的候选保持原记录，不反复覆盖。
           existing += 1;
         }
 
@@ -628,13 +790,14 @@ export async function generateSpaceMakeoverLearningCandidates() {
         );
       }
 
-      candidates.push(candidate);
+      candidates.push(prepareCandidate(candidate));
       added += 1;
     }
 
     return {
       ...current,
       candidates,
+      knowledge,
     };
   });
 
@@ -644,6 +807,11 @@ export async function generateSpaceMakeoverLearningCandidates() {
     addedCount: added,
     refreshedCount: refreshed,
     existingCount: existing,
+    autoActivatedCount: autoActivated,
+    heldForReviewCount: heldForReview,
+    observationCount: state.candidates.filter(
+      (item) => item.status === "pending",
+    ).length,
     sourceOrderCount: snapshots.length,
   };
 }
@@ -740,7 +908,11 @@ export async function approveSpaceMakeoverLearningCandidate(
     const approvedKnowledge: SpaceMakeoverApprovedKnowledge = {
       id: `smk-${randomUUID()}`,
       candidateId: id,
-      version: previousVersions.length + 1,
+      version:
+        previousVersions.reduce(
+          (max, item) => Math.max(max, item.version),
+          0,
+        ) + 1,
       kind: candidate.kind,
       title: candidate.title,
       rule: candidate.recommendation,
@@ -750,6 +922,8 @@ export async function approveSpaceMakeoverLearningCandidate(
       revokedAt: null,
       useCount: 0,
       lastUsedAt: null,
+      activation: "manual",
+      activationReason: note || "人工审核批准。",
     };
 
     const candidates = [...current.candidates];
@@ -929,6 +1103,8 @@ export async function listActiveSpaceMakeoverKnowledge() {
       rule: item.rule,
       approvedAt: item.approvedAt,
       useCount: item.useCount,
+      activation: item.activation ?? "manual",
+      activationReason: item.activationReason ?? "",
     }));
 }
 
