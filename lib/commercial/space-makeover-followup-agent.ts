@@ -59,27 +59,21 @@ function buildInitialFollowup(
     `${order.customerName}，您好！想跟进确认一下，` +
     "之前发送的空间优化方案和交付文件是否已经顺利收到？" +
     "您可以先看看布局建议、效果参考和预算说明是否符合之前沟通的需求。" +
-    "如果有不清楚或希望进一步调整的地方，也欢迎直接告诉我们具体位置和问题。" +
+    "如果有不清楚或希望进一步调整的地方，也欢迎告诉我们具体位置和问题。" +
     "我们会先核对已确认的服务范围，再与您沟通后续处理。"
   );
 }
 
 function buildIssueFollowup(
   order: SpaceMakeoverRecord,
-  closeout: SpaceMakeoverCloseout,
 ): string {
-  const feedback = closeout.customerFeedback.trim();
-
-  const feedbackLine = feedback
-    ? `您之前提到的情况是：「${feedback.slice(0, 500)}」。我们想进一步确认具体需要调整的位置或内容。`
-    : "为了准确处理您尚未确认的部分，想请您指出具体不符合预期的位置或内容。";
-
   return (
     `${order.customerName}，您好！关于这次${order.spaceType}空间优化方案，` +
-    "我们想继续确认您的实际使用感受。" +
-    feedbackLine +
-    "您可以告诉我们最希望优先处理的1至2个问题，" +
-    "我们会先对照原始需求和已确认的服务范围核对，再回复您可行的处理方式。" +
+    "我们想进一步了解您目前尚未确认的部分。" +
+    "方便的话，请您指出具体不符合预期的位置或内容，" +
+    "也可以告诉我们您最希望优先解决的1至2个问题。" +
+    "我们会先对照原始需求和已确认的服务范围核对，" +
+    "再与您沟通可行的处理方式。" +
     "在确认具体问题前，我们不会预先承诺额外服务或修改范围。"
   );
 }
@@ -90,7 +84,9 @@ export async function getSpaceMakeoverFollowup(
   const cleanId = orderId.trim();
 
   if (!/^sm-[0-9a-f-]{36}$/i.test(cleanId)) {
-    throw new Error("SPACE_MAKEOVER_FOLLOWUP_INVALID_ORDER_ID");
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_INVALID_ORDER_ID",
+    );
   }
 
   const [orders, closeouts] = await Promise.all([
@@ -98,14 +94,21 @@ export async function getSpaceMakeoverFollowup(
     listSpaceMakeoverCloseouts(),
   ]);
 
-  const order = orders.find((item) => item.id === cleanId);
+  const order = orders.find(
+    (item) => item.id === cleanId,
+  );
 
   if (!order) {
-    throw new Error("SPACE_MAKEOVER_FOLLOWUP_ORDER_NOT_FOUND");
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_ORDER_NOT_FOUND",
+    );
   }
 
   const closeout =
-    closeouts.find((item) => item.orderId === cleanId) ?? null;
+    closeouts.find(
+      (item: SpaceMakeoverCloseout) =>
+        item.orderId === cleanId,
+    ) ?? null;
 
   if (order.stage !== "delivered") {
     return result(order, {
@@ -117,11 +120,14 @@ export async function getSpaceMakeoverFollowup(
       canContactCustomer: false,
       archiveCount: 0,
       hasActiveCustomerLink: false,
-      customerAccepted: closeout?.customerAccepted ?? null,
+      customerAccepted:
+        closeout?.customerAccepted ?? null,
     });
   }
 
-  const archive = await listSpaceMakeoverDeliveryVersions(cleanId);
+  const archive =
+    await listSpaceMakeoverDeliveryVersions(cleanId);
+
   const archiveCount = archive.versions.length;
 
   if (archiveCount < 1) {
@@ -134,11 +140,14 @@ export async function getSpaceMakeoverFollowup(
       canContactCustomer: false,
       archiveCount,
       hasActiveCustomerLink: false,
-      customerAccepted: closeout?.customerAccepted ?? null,
+      customerAccepted:
+        closeout?.customerAccepted ?? null,
     });
   }
 
-  const shares = await listSpaceMakeoverDeliveryShares(cleanId);
+  const shares =
+    await listSpaceMakeoverDeliveryShares(cleanId);
+
   const now = Date.now();
 
   const hasActiveCustomerLink = shares.some(
@@ -157,7 +166,8 @@ export async function getSpaceMakeoverFollowup(
       canContactCustomer: false,
       archiveCount,
       hasActiveCustomerLink: false,
-      customerAccepted: closeout?.customerAccepted ?? null,
+      customerAccepted:
+        closeout?.customerAccepted ?? null,
     });
   }
 
@@ -175,13 +185,13 @@ export async function getSpaceMakeoverFollowup(
     });
   }
 
-  if (closeout && closeout.customerAccepted === false) {
+  if (closeout?.customerAccepted === false) {
     return result(order, {
       status: "NEEDS_ISSUE_CONFIRMATION",
       title: "需要确认客户尚未验收的具体问题",
       reason:
         "交付复盘记录显示客户尚未确认验收。建议先了解具体问题，再核对原报价和交付范围。",
-      draft: buildIssueFollowup(order, closeout),
+      draft: buildIssueFollowup(order),
       canContactCustomer: true,
       archiveCount,
       hasActiveCustomerLink: true,
