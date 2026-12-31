@@ -371,7 +371,7 @@ export default function SpaceMakeoverCommunicationAssistant(
       await navigator.clipboard.writeText(result.reply);
       setCopied(true);
 
-      const headers = {
+      const headers: Record<string, string> = {
         ...getFounderHeaders(),
         "Content-Type": "application/json",
       };
