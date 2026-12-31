@@ -34,6 +34,21 @@ type Result = {
   knowledgeUsed: string[];
 };
 
+const SESSION_KEY = "aios-founder-access-key";
+
+function getFounderHeaders(): Record<string, string> {
+  if (typeof window === "undefined") {
+    return {};
+  }
+
+  const accessKey =
+    window.sessionStorage.getItem(SESSION_KEY)?.trim() ?? "";
+
+  return accessKey
+    ? { Authorization: `Bearer ${accessKey}` }
+    : {};
+}
+
 function includesAny(value: string, words: string[]) {
   return words.some((word) => value.includes(word));
 }
@@ -268,32 +283,44 @@ export default function SpaceMakeoverCommunicationAssistant(
   const [copied, setCopied] = useState(false);
   const [knowledge, setKnowledge] = useState<Knowledge[]>([]);
   const [knowledgeReady, setKnowledgeReady] = useState(false);
+  const [knowledgeError, setKnowledgeError] = useState("");
 
   useEffect(() => {
     let active = true;
 
     async function loadKnowledge() {
       try {
+        const headers = getFounderHeaders();
+
+        if (!headers.Authorization) {
+          throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+        }
+
         const response = await fetch(
           "/api/founder/space-makeover/learning",
           {
             method: "GET",
             cache: "no-store",
             credentials: "same-origin",
+            headers,
           },
         );
 
-        if (!response.ok) {
-          throw new Error("LEARNING_STATE_LOAD_FAILED");
-        }
-
         const data = await response.json();
 
-        if (
-          active &&
-          data.success === true &&
-          Array.isArray(data.knowledge)
-        ) {
+        if (!response.ok || data.success !== true) {
+          throw new Error(
+            typeof data.code === "string"
+              ? data.code
+              : "LEARNING_STATE_LOAD_FAILED",
+          );
+        }
+
+        if (!Array.isArray(data.knowledge)) {
+          throw new Error("LEARNING_KNOWLEDGE_INVALID");
+        }
+
+        if (active) {
           setKnowledge(
             data.knowledge.filter(
               (item: Knowledge) =>
@@ -304,10 +331,16 @@ export default function SpaceMakeoverCommunicationAssistant(
                 item.revokedAt === null,
             ),
           );
+          setKnowledgeError("");
         }
-      } catch {
+      } catch (error) {
         if (active) {
           setKnowledge([]);
+          setKnowledgeError(
+            error instanceof Error
+              ? error.message
+              : "LEARNING_STATE_LOAD_FAILED",
+          );
         }
       } finally {
         if (active) {
@@ -338,20 +371,27 @@ export default function SpaceMakeoverCommunicationAssistant(
       await navigator.clipboard.writeText(result.reply);
       setCopied(true);
 
-      for (const knowledgeId of result.knowledgeUsed) {
-        void fetch(
-          `/api/founder/space-makeover/learning/${encodeURIComponent(knowledgeId)}`,
-          {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              mode: "use",
-            }),
-          },
-        ).catch(() => undefined);
+      const headers = {
+        ...getFounderHeaders(),
+        "Content-Type": "application/json",
+      };
+
+      if (headers.Authorization) {
+        await Promise.allSettled(
+          result.knowledgeUsed.map((knowledgeId) =>
+            fetch(
+              `/api/founder/space-makeover/learning/${encodeURIComponent(knowledgeId)}`,
+              {
+                method: "POST",
+                credentials: "same-origin",
+                headers,
+                body: JSON.stringify({
+                  mode: "use",
+                }),
+              },
+            ),
+          ),
+        );
       }
 
       window.setTimeout(() => setCopied(false), 1800);
@@ -426,6 +466,21 @@ export default function SpaceMakeoverCommunicationAssistant(
         改造空间：{props.spaceType}
         <br />
         当前报价：{money(props.quotedAmountFen)}
+      </div>
+
+      <div
+        style={{
+          marginBottom: 12,
+          fontSize: 11,
+          lineHeight: 1.6,
+          color: knowledgeError ? "#b45309" : "#64748b",
+        }}
+      >
+        {!knowledgeReady
+          ? "正在读取已批准的业务知识…"
+          : knowledgeError
+            ? `学习知识未加载，当前使用基础规则：${knowledgeError}`
+            : `已加载 ${knowledge.length} 条有效批准知识`}
       </div>
 
       <label
@@ -558,9 +613,7 @@ export default function SpaceMakeoverCommunicationAssistant(
             fontSize: 12,
           }}
         >
-          {knowledgeReady
-            ? "输入客户问题后，系统会自动整理回复建议。"
-            : "正在读取已批准的业务知识…"}
+          输入客户问题后，系统会自动整理回复建议。
         </p>
       )}
 
