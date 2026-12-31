@@ -112,6 +112,16 @@ function mapError(error: unknown): NextResponse {
   }
 
   if (
+    message.startsWith("SPACE_MAKEOVER_AGENT_")
+  ) {
+    return jsonError(
+      message,
+      "The Agent blocked this design operation because quotation or payment conditions were not satisfied.",
+      409,
+    );
+  }
+
+  if (
     message === "SPACE_MAKEOVER_DELIVERY_REVISION_CONFLICT"
   ) {
     return jsonError(
@@ -161,13 +171,18 @@ export async function GET(
 
   try {
     const { id } = await context.params;
+
     const document = await getSpaceMakeoverDelivery(id);
 
-    const budgetTotalFen = document.shoppingItems.reduce(
-      (sum, item) =>
-        sum + Math.round(item.quantity * item.unitPriceFen),
-      0,
-    );
+    const budgetTotalFen =
+      document.shoppingItems.reduce(
+        (sum, item) =>
+          sum +
+          Math.round(
+            item.quantity * item.unitPriceFen,
+          ),
+        0,
+      );
 
     return jsonResponse({
       success: true,
@@ -239,11 +254,15 @@ export async function PUT(
       body.document,
     );
 
-    const budgetTotalFen = document.shoppingItems.reduce(
-      (sum, item) =>
-        sum + Math.round(item.quantity * item.unitPriceFen),
-      0,
-    );
+    const budgetTotalFen =
+      document.shoppingItems.reduce(
+        (sum, item) =>
+          sum +
+          Math.round(
+            item.quantity * item.unitPriceFen,
+          ),
+        0,
+      );
 
     return jsonResponse({
       success: true,

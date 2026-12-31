@@ -13,6 +13,7 @@ import type {
 } from "react";
 
 import { SpaceMakeoverFounderQuotes } from "@/components/space-makeover/SpaceMakeoverFounderQuotes";
+import SpaceMakeoverCommunicationAssistant from "@/components/space-makeover/SpaceMakeoverCommunicationAssistant";
 
 type SpaceMakeoverPackage =
   | "diagnostic"
@@ -388,24 +389,40 @@ export default function SpaceMakeoverPage() {
       return;
     }
 
+    const previousPaid = selectedRecord.paidAmountFen;
+    const nextPaid = Math.round(paid * 100);
+    const paymentChanged = nextPaid !== previousPaid;
+
     setSaving(true);
     setError("");
     setNotice("");
 
     try {
+      const updates: Record<string, unknown> = {
+        stage: editForm.stage,
+        quotedAmountFen: Math.round(quoted * 100),
+        paymentNote: editForm.paymentNote,
+        deliveryNote: editForm.deliveryNote,
+      };
+
+      // Only submit payment when the amount actually changes.
+      // Ordinary order edits must not trigger payment verification.
+      if (paymentChanged) {
+        updates.paidAmountFen = nextPaid;
+      }
+
       await apiRequest("POST", {
         mode: "update",
         id: selectedRecord.id,
-        updates: {
-          stage: editForm.stage,
-          quotedAmountFen: Math.round(quoted * 100),
-          paidAmountFen: Math.round(paid * 100),
-          paymentNote: editForm.paymentNote,
-          deliveryNote: editForm.deliveryNote,
-        },
+        updates,
       });
 
-      setNotice("订单信息已更新。");
+      setNotice(
+        paymentChanged
+          ? "收款信息已提交核实，订单数据已更新。"
+          : "订单信息已更新。",
+      );
+
       await loadRecords();
     } catch (err) {
       setError(
@@ -1108,6 +1125,7 @@ export default function SpaceMakeoverPage() {
               gap: 12,
               alignItems: "center",
               marginBottom: 14,
+              flexWrap: "wrap",
             }}
           >
             <h2 style={{ fontSize: 18, margin: 0 }}>
@@ -1270,6 +1288,15 @@ export default function SpaceMakeoverPage() {
             />
           </section>
 
+          <SpaceMakeoverCommunicationAssistant
+            customerName={selectedRecord.customerName}
+            city={selectedRecord.city}
+            spaceType={selectedRecord.spaceType}
+            goals={selectedRecord.goals}
+            quotedAmountFen={selectedRecord.quotedAmountFen}
+            stage={selectedRecord.stage}
+          />
+
           <p
             style={{
               fontSize: 12,
@@ -1303,7 +1330,7 @@ export default function SpaceMakeoverPage() {
           涉及相关事项必须由具备相应资质的专业人员现场核查。
         </p>
         <p style={{ margin: "6px 0 0" }}>
-          当前版本不包含客户照片上传、自动联系客户或在线支付功能。
+          当前版本不包含自动联系客户或在线支付功能。
         </p>
       </footer>
     </main>

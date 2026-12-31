@@ -2,13 +2,23 @@ import "server-only";
 
 import { storage } from "@/lib/server-storage";
 import { listSpaceMakeoverRecords } from "@/lib/commercial/space-makeover-store";
+
 import {
   getSpaceMakeoverDelivery,
   type SpaceMakeoverDeliveryDocument,
 } from "@/lib/commercial/space-makeover-delivery-store";
-import { isTrustedObjectKey } from "@/lib/runtime/media/durable-storage";
 
-const KEY_PREFIX = "aios:founder:space-makeover:delivery-versions:";
+import {
+  assertSpaceMakeoverDesignAllowed,
+} from "@/lib/commercial/space-makeover-agent";
+
+import {
+  isTrustedObjectKey,
+} from "@/lib/runtime/media/durable-storage";
+
+const KEY_PREFIX =
+  "aios:founder:space-makeover:delivery-versions:";
+
 const ASSET_KEY_PREFIX = "aios:media:asset:";
 const MAX_VERSIONS = 100;
 
@@ -49,13 +59,21 @@ interface VersionState {
   versions: SpaceMakeoverDeliveryVersion[];
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function isObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
 }
 
 function assertOrderId(orderId: string): void {
   if (!/^sm-[0-9a-f-]{36}$/i.test(orderId)) {
-    throw new Error("SPACE_MAKEOVER_VERSION_INVALID_ORDER_ID");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_INVALID_ORDER_ID",
+    );
   }
 }
 
@@ -65,19 +83,25 @@ function storageKey(orderId: string): string {
 
 async function assertReady(): Promise<void> {
   if (storage.mode !== "redis") {
-    throw new Error("SPACE_MAKEOVER_VERSION_REDIS_REQUIRED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_REDIS_REQUIRED",
+    );
   }
 
   const health = await storage.health();
 
   if (!health.success || health.mode !== "redis") {
-    throw new Error("SPACE_MAKEOVER_VERSION_REDIS_UNAVAILABLE");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_REDIS_UNAVAILABLE",
+    );
   }
 }
 
 function normalizeState(value: unknown): VersionState {
   if (!isObject(value)) {
-    throw new Error("SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED",
+    );
   }
 
   if (
@@ -85,20 +109,29 @@ function normalizeState(value: unknown): VersionState {
     Number(value.revision) < 1 ||
     !Array.isArray(value.versions)
   ) {
-    throw new Error("SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED",
+    );
   }
 
   const revision = Number(value.revision);
-  const versions = value.versions as SpaceMakeoverDeliveryVersion[];
+
+  const versions =
+    value.versions as SpaceMakeoverDeliveryVersion[];
 
   if (
     versions.length > MAX_VERSIONS ||
     versions.length !== revision
   ) {
-    throw new Error("SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_STORAGE_CORRUPTED",
+    );
   }
 
-  return { revision, versions };
+  return {
+    revision,
+    versions,
+  };
 }
 
 async function verifyImages(
@@ -108,23 +141,30 @@ async function verifyImages(
   const match = /^sm-([0-9a-f-]{36})$/i.exec(orderId);
 
   if (!match) {
-    throw new Error("SPACE_MAKEOVER_VERSION_INVALID_ORDER_ID");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_INVALID_ORDER_ID",
+    );
   }
 
   const uuid = match[1].toLowerCase();
+
   const ownerUserId = `space-makeover-${uuid}`;
   const projectId = `cfp_${uuid}`;
 
   const ids = [...new Set(document.imageReferences)];
 
   if (ids.length !== document.imageReferences.length) {
-    throw new Error("SPACE_MAKEOVER_VERSION_DUPLICATE_IMAGE");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_DUPLICATE_IMAGE",
+    );
   }
 
   const images = await Promise.all(
     ids.map(async (id): Promise<ArchivedImage> => {
       if (!/^[a-f0-9]{32}$/.test(id)) {
-        throw new Error("SPACE_MAKEOVER_VERSION_INVALID_IMAGE");
+        throw new Error(
+          "SPACE_MAKEOVER_VERSION_INVALID_IMAGE",
+        );
       }
 
       const record = await storage.get<{
@@ -149,7 +189,9 @@ async function verifyImages(
         record.sizeBytes <= 0 ||
         typeof record.mimeType !== "string"
       ) {
-        throw new Error("SPACE_MAKEOVER_VERSION_IMAGE_NOT_OWNED");
+        throw new Error(
+          "SPACE_MAKEOVER_VERSION_IMAGE_NOT_OWNED",
+        );
       }
 
       return {
@@ -168,15 +210,21 @@ export async function listSpaceMakeoverDeliveryVersions(
   orderId: string,
 ): Promise<VersionState> {
   assertOrderId(orderId);
+
   await assertReady();
 
-  // Also verifies that the order still exists.
+  // Reading archived versions does not require payment.
   await getSpaceMakeoverDelivery(orderId);
 
-  const stored = await storage.get<unknown>(storageKey(orderId));
+  const stored = await storage.get<unknown>(
+    storageKey(orderId),
+  );
 
   if (stored === null) {
-    return { revision: 0, versions: [] };
+    return {
+      revision: 0,
+      versions: [],
+    };
   }
 
   return normalizeState(stored);
@@ -188,7 +236,11 @@ export async function createSpaceMakeoverDeliveryVersion(
   expectedDocumentRevision: number,
 ): Promise<SpaceMakeoverDeliveryVersion> {
   assertOrderId(orderId);
+
   await assertReady();
+
+  // Archive creation is a design/delivery write.
+  await assertSpaceMakeoverDesignAllowed(orderId);
 
   if (
     !Number.isSafeInteger(expectedArchiveRevision) ||
@@ -196,7 +248,9 @@ export async function createSpaceMakeoverDeliveryVersion(
     !Number.isSafeInteger(expectedDocumentRevision) ||
     expectedDocumentRevision < 1
   ) {
-    throw new Error("SPACE_MAKEOVER_VERSION_INVALID_REVISION");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_INVALID_REVISION",
+    );
   }
 
   const [document, records] = await Promise.all([
@@ -204,14 +258,20 @@ export async function createSpaceMakeoverDeliveryVersion(
     listSpaceMakeoverRecords(),
   ]);
 
-  const order = records.find((record) => record.id === orderId);
+  const order = records.find(
+    (record) => record.id === orderId,
+  );
 
   if (!order) {
-    throw new Error("SPACE_MAKEOVER_RECORD_NOT_FOUND");
+    throw new Error(
+      "SPACE_MAKEOVER_RECORD_NOT_FOUND",
+    );
   }
 
   if (document.revision !== expectedDocumentRevision) {
-    throw new Error("SPACE_MAKEOVER_VERSION_DOCUMENT_CHANGED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_DOCUMENT_CHANGED",
+    );
   }
 
   if (
@@ -222,10 +282,13 @@ export async function createSpaceMakeoverDeliveryVersion(
     document.imageReferences.length === 0 &&
     document.shoppingItems.length === 0
   ) {
-    throw new Error("SPACE_MAKEOVER_VERSION_EMPTY_DOCUMENT");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_EMPTY_DOCUMENT",
+    );
   }
 
   const key = storageKey(orderId);
+
   const stored = await storage.get<unknown>(key);
 
   let current: VersionState = {
@@ -238,29 +301,42 @@ export async function createSpaceMakeoverDeliveryVersion(
   }
 
   if (current.revision !== expectedArchiveRevision) {
-    throw new Error("SPACE_MAKEOVER_VERSION_REVISION_CONFLICT");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_REVISION_CONFLICT",
+    );
   }
 
   if (current.versions.length >= MAX_VERSIONS) {
-    throw new Error("SPACE_MAKEOVER_VERSION_LIMIT");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_LIMIT",
+    );
   }
 
   if (
     current.versions.some(
       (version) =>
-        version.sourceDocumentRevision === document.revision,
+        version.sourceDocumentRevision ===
+        document.revision,
     )
   ) {
-    throw new Error("SPACE_MAKEOVER_VERSION_ALREADY_ARCHIVED");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_ALREADY_ARCHIVED",
+    );
   }
 
-  const images = await verifyImages(orderId, document);
+  const images = await verifyImages(
+    orderId,
+    document,
+  );
+
   const nextRevision = current.revision + 1;
 
   const archivedDocument: SpaceMakeoverDeliveryDocument = {
     ...document,
     imageReferences: [...document.imageReferences],
-    shoppingItems: document.shoppingItems.map((item) => ({ ...item })),
+    shoppingItems: document.shoppingItems.map(
+      (item) => ({ ...item }),
+    ),
   };
 
   const version: SpaceMakeoverDeliveryVersion = {
@@ -288,7 +364,10 @@ export async function createSpaceMakeoverDeliveryVersion(
 
   const nextState: VersionState = {
     revision: nextRevision,
-    versions: [...current.versions, version],
+    versions: [
+      ...current.versions,
+      version,
+    ],
   };
 
   const saved = await storage.compareAndSetRevision(
@@ -298,7 +377,9 @@ export async function createSpaceMakeoverDeliveryVersion(
   );
 
   if (!saved) {
-    throw new Error("SPACE_MAKEOVER_VERSION_REVISION_CONFLICT");
+    throw new Error(
+      "SPACE_MAKEOVER_VERSION_REVISION_CONFLICT",
+    );
   }
 
   return version;

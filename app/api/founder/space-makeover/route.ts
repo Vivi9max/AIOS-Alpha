@@ -23,6 +23,11 @@ import type {
   UpdateSpaceMakeoverInput,
 } from "@/lib/commercial/space-makeover-store";
 
+import {
+  assertSpaceMakeoverDesignAllowed,
+  recordSpaceMakeoverManualPayment,
+} from "@/lib/commercial/space-makeover-agent";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -102,21 +107,12 @@ function mapStoreError(
   const message = getErrorMessage(error);
 
   if (
-    message === "SPACE_MAKEOVER_REDIS_REQUIRED"
-  ) {
-    return jsonError(
-      message,
-      "Redis durable storage is required. Memory storage cannot accept customer or order records.",
-      503,
-    );
-  }
-
-  if (
+    message === "SPACE_MAKEOVER_REDIS_REQUIRED" ||
     message === "SPACE_MAKEOVER_REDIS_UNAVAILABLE"
   ) {
     return jsonError(
       message,
-      "Redis is currently unavailable. No business record was accepted.",
+      "Redis durable storage is required. No business record was accepted.",
       503,
     );
   }
@@ -138,6 +134,16 @@ function mapStoreError(
       message,
       "Recorded payment cannot exceed the current quotation.",
       400,
+    );
+  }
+
+  if (
+    message.startsWith("SPACE_MAKEOVER_AGENT_")
+  ) {
+    return jsonError(
+      message,
+      "The Agent blocked this operation because quotation or payment conditions were not satisfied.",
+      409,
     );
   }
 
@@ -168,6 +174,16 @@ function mapStoreError(
       message,
       "Stored business data failed integrity validation. Writes were stopped.",
       500,
+    );
+  }
+
+  if (
+    message === "SPACE_MAKEOVER_RECORD_NOT_FOUND"
+  ) {
+    return jsonError(
+      message,
+      "The requested customer order does not exist.",
+      404,
     );
   }
 
@@ -205,11 +221,6 @@ export async function GET(
       );
     }
 
-    const [records, stats] = await Promise.all([
-      listSpaceMakeoverRecords(),
-      getSpaceMakeoverStats(),
-    ]);
-
     const mode =
       request.nextUrl.searchParams.get("mode");
 
@@ -221,15 +232,21 @@ export async function GET(
       });
     }
 
+    const [records, stats] = await Promise.all([
+      listSpaceMakeoverRecords(),
+      getSpaceMakeoverStats(),
+    ]);
+
     return jsonResponse({
       success: true,
       code: "SPACE_MAKEOVER_RECORDS_LISTED",
-      version: "0.1.0",
+      version: "0.9.0",
       health,
       records,
       stats,
       count: records.length,
       paymentVerification: "MANUAL_ENTRY_ONLY",
+      agentWorkflow: true,
       externalSideEffectExecuted: false,
     });
   } catch (error) {
@@ -345,11 +362,43 @@ export async function POST(
       const updates =
         body.updates as unknown as UpdateSpaceMakeoverInput;
 
-      const record =
-        await updateSpaceMakeoverRecord(
-          id,
-          updates,
-        );
+      let record;
+
+      if (updates.paidAmountFen !== undefined) {
+        const paymentResult =
+          await recordSpaceMakeoverManualPayment(
+            id,
+            updates.paidAmountFen,
+            updates.paymentNote ?? "",
+          );
+
+        record = paymentResult.order;
+
+        return jsonResponse({
+          success: true,
+          code: "SPACE_MAKEOVER_PAYMENT_RECORDED",
+          record,
+          paymentVerification: "MANUALLY_VERIFIED",
+          paymentVerified: paymentResult.paymentVerified,
+          designMayStart: paymentResult.canStartDesign,
+          paymentRequiredFen:
+            paymentResult.paymentRequiredFen,
+          externalSideEffectExecuted: false,
+        });
+      }
+
+      if (
+        updates.stage === "in-progress" ||
+        updates.stage === "review" ||
+        updates.stage === "delivered"
+      ) {
+        await assertSpaceMakeoverDesignAllowed(id);
+      }
+
+      record = await updateSpaceMakeoverRecord(
+        id,
+        updates,
+      );
 
       if (!record) {
         return jsonError(
