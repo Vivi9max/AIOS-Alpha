@@ -26,6 +26,38 @@ type Knowledge = {
   useCount: number;
 };
 
+type LearningCandidate = {
+  id: string;
+  kind:
+    | "CUSTOMER_PATTERN"
+    | "QUOTE_PATTERN"
+    | "DELIVERY_PATTERN"
+    | "INPUT_QUALITY";
+  title: string;
+  summary: string;
+  recommendation: string;
+  status: "pending" | "approved" | "rejected" | "revoked";
+  sources: Array<{
+    orderId: string;
+    quoteIds: string[];
+    deliveryVersionIds: string[];
+  }>;
+  metrics: {
+    sampleCount: number;
+    deliveredCount: number;
+    quoteRevisionRequests: number;
+    quoteRevisionRate: number;
+    averageDeliveryDays: number | null;
+    missingDimensionsCount: number;
+    missingBudgetCount: number;
+    missingStyleCount: number;
+    archivedDeliveryCount: number;
+  };
+  createdAt: number;
+  reviewedAt: number | null;
+  reviewNote: string;
+};
+
 type Result = {
   category: string;
   relatedTopics: string[];
@@ -55,7 +87,7 @@ function getFounderHeaders(): Record<string, string> {
     window.sessionStorage.getItem(SESSION_KEY)?.trim() ?? "";
 
   return accessKey
-    ? { Authorization: `Bearer ${accessKey}` }
+    ? { "x-aios-founder-key": accessKey }
     : {};
 }
 
@@ -96,36 +128,33 @@ function relevantKnowledge(
 }
 
 function detectIntent(q: string): Intent {
-  // 普通预算问题中的“多少钱”不能单独触发正式报价分类。
-  // 只有明确涉及本服务收费或交易行为时才进入报价分类。
-  const quote =
-    includesAny(q, [
-      "服务费",
-      "设计费",
-      "咨询费",
-      "你们收费",
-      "你们多少钱",
-      "你们的价格",
-      "你们怎么收费",
-      "正式报价",
-      "报价单",
-      "报价多少",
-      "服务报价",
-      "套餐价格",
-      "套餐多少钱",
-      "怎么付款",
-      "如何付款",
-      "付款方式",
-      "微信转账",
-      "收款",
-      "定金",
-      "退款",
-      "退费",
-      "付费",
-      "下单",
-      "付款",
-      "支付",
-    ]);
+  const quote = includesAny(q, [
+    "服务费",
+    "设计费",
+    "咨询费",
+    "你们收费",
+    "你们多少钱",
+    "你们的价格",
+    "你们怎么收费",
+    "正式报价",
+    "报价单",
+    "报价多少",
+    "服务报价",
+    "套餐价格",
+    "套餐多少钱",
+    "怎么付款",
+    "如何付款",
+    "付款方式",
+    "微信转账",
+    "收款",
+    "定金",
+    "退款",
+    "退费",
+    "付费",
+    "下单",
+    "付款",
+    "支付",
+  ]);
 
   const storage = includesAny(q, [
     "收纳",
@@ -261,7 +290,6 @@ function buildReply(
 
   let result: Omit<Result, "knowledgeUsed">;
 
-  // 安全事项始终拥有最高优先级。
   if (includesAny(q, safetyWords)) {
     result = {
       category: "专业安全事项",
@@ -278,7 +306,6 @@ function buildReply(
   } else {
     const intent = detectIntent(q);
 
-    // 明确的服务收费、付款和交易问题才进入此分支。
     if (intent.quote) {
       result = {
         category: "报价与交易",
@@ -405,10 +432,7 @@ function buildReply(
     }
   }
 
-  const applied = relevantKnowledge(
-    result.category,
-    knowledge,
-  );
+  const applied = relevantKnowledge(result.category, knowledge);
 
   const knowledgeNote = applied.length > 0
     ? applied
@@ -428,67 +452,115 @@ function buildReply(
   };
 }
 
+function formatDate(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    return "时间未知";
+  }
+
+  return new Date(timestamp).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export default function SpaceMakeoverCommunicationAssistant(
   props: Props,
 ) {
   const [question, setQuestion] = useState("");
   const [copied, setCopied] = useState(false);
+
   const [knowledge, setKnowledge] = useState<Knowledge[]>([]);
   const [knowledgeReady, setKnowledgeReady] = useState(false);
   const [knowledgeError, setKnowledgeError] = useState("");
 
+  const [candidates, setCandidates] = useState<
+    LearningCandidate[]
+  >([]);
+  const [generating, setGenerating] = useState(false);
+  const [learningMessage, setLearningMessage] = useState("");
+  const [learningError, setLearningError] = useState("");
+  const [candidateReady, setCandidateReady] = useState(false);
+
+  async function loadLearningState() {
+    const headers = getFounderHeaders();
+
+    if (!headers["x-aios-founder-key"]) {
+      throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+    }
+
+    const response = await fetch(
+      "/api/founder/space-makeover/learning",
+      {
+        method: "GET",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers,
+      },
+    );
+
+    const data = await response.json();
+
+    if (!response.ok || data.success !== true) {
+      throw new Error(
+        typeof data.code === "string"
+          ? data.code
+          : `LEARNING_STATE_LOAD_FAILED_HTTP_${response.status}`,
+      );
+    }
+
+    if (
+      !Array.isArray(data.knowledge) ||
+      !Array.isArray(data.candidates)
+    ) {
+      throw new Error("LEARNING_STATE_INVALID");
+    }
+
+    setKnowledge(
+      data.knowledge.filter(
+        (item: Knowledge) =>
+          item &&
+          typeof item.id === "string" &&
+          typeof item.rule === "string" &&
+          typeof item.title === "string" &&
+          item.revokedAt === null,
+      ),
+    );
+
+    setCandidates(
+      data.candidates.filter(
+        (item: LearningCandidate) =>
+          item &&
+          typeof item.id === "string" &&
+          typeof item.title === "string" &&
+          typeof item.summary === "string" &&
+          typeof item.recommendation === "string",
+      ),
+    );
+
+    setKnowledgeError("");
+    setLearningError("");
+    setCandidateReady(true);
+  }
+
   useEffect(() => {
     let active = true;
 
-    async function loadKnowledge() {
+    async function loadInitialState() {
       try {
-        const headers = getFounderHeaders();
-
-        if (!headers.Authorization) {
-          throw new Error("FOUNDER_ACCESS_KEY_MISSING");
-        }
-
-        const response = await fetch(
-          "/api/founder/space-makeover/learning",
-          {
-            method: "GET",
-            cache: "no-store",
-            credentials: "same-origin",
-            headers,
-          },
-        );
-
-        const data = await response.json();
-
-        if (!response.ok || data.success !== true) {
-          throw new Error(
-            typeof data.code === "string"
-              ? data.code
-              : "LEARNING_STATE_LOAD_FAILED",
-          );
-        }
-
-        if (!Array.isArray(data.knowledge)) {
-          throw new Error("LEARNING_KNOWLEDGE_INVALID");
-        }
-
-        if (active) {
-          setKnowledge(
-            data.knowledge.filter(
-              (item: Knowledge) =>
-                item &&
-                typeof item.id === "string" &&
-                typeof item.rule === "string" &&
-                typeof item.title === "string" &&
-                item.revokedAt === null,
-            ),
-          );
-          setKnowledgeError("");
-        }
+        await loadLearningState();
       } catch (error) {
         if (active) {
           setKnowledge([]);
+          setCandidates([]);
           setKnowledgeError(
+            error instanceof Error
+              ? error.message
+              : "LEARNING_STATE_LOAD_FAILED",
+          );
+          setLearningError(
             error instanceof Error
               ? error.message
               : "LEARNING_STATE_LOAD_FAILED",
@@ -497,11 +569,12 @@ export default function SpaceMakeoverCommunicationAssistant(
       } finally {
         if (active) {
           setKnowledgeReady(true);
+          setCandidateReady(true);
         }
       }
     }
 
-    void loadKnowledge();
+    void loadInitialState();
 
     return () => {
       active = false;
@@ -516,6 +589,86 @@ export default function SpaceMakeoverCommunicationAssistant(
     [question, props, knowledge],
   );
 
+  async function generateLearning() {
+    if (generating) return;
+
+    setGenerating(true);
+    setLearningMessage("");
+    setLearningError("");
+
+    try {
+      const headers: Record<string, string> = {
+        ...getFounderHeaders(),
+        "Content-Type": "application/json",
+      };
+
+      if (!headers["x-aios-founder-key"]) {
+        throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+      }
+
+      const response = await fetch(
+        "/api/founder/space-makeover/learning",
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers,
+          body: JSON.stringify({
+            mode: "generate",
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          typeof data.code === "string"
+            ? data.code
+            : typeof data.message === "string"
+              ? data.message
+              : `LEARNING_GENERATION_FAILED_HTTP_${response.status}`,
+        );
+      }
+
+      const generatedCount =
+        typeof data.generatedCount === "number"
+          ? data.generatedCount
+          : 0;
+
+      const addedCount =
+        typeof data.addedCount === "number"
+          ? data.addedCount
+          : 0;
+
+      const existingCount =
+        typeof data.existingCount === "number"
+          ? data.existingCount
+          : 0;
+
+      const sourceOrderCount =
+        typeof data.sourceOrderCount === "number"
+          ? data.sourceOrderCount
+          : 0;
+
+      setLearningMessage(
+        `分析完成：识别候选 ${generatedCount} 条，新增 ${addedCount} 条，已存在 ${existingCount} 条；分析来源订单 ${sourceOrderCount} 笔。`,
+      );
+
+      await loadLearningState();
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "LEARNING_GENERATION_FAILED";
+
+      setLearningError(message);
+      setLearningMessage("学习候选生成或刷新失败，请检查错误信息。");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
   async function copyReply() {
     if (!result) return;
 
@@ -528,7 +681,7 @@ export default function SpaceMakeoverCommunicationAssistant(
         "Content-Type": "application/json",
       };
 
-      if (headers.Authorization) {
+      if (headers["x-aios-founder-key"]) {
         await Promise.allSettled(
           result.knowledgeUsed.map((knowledgeId) =>
             fetch(
@@ -564,6 +717,10 @@ export default function SpaceMakeoverCommunicationAssistant(
     professional: "#b91c1c",
   };
 
+  const pendingCandidates = candidates.filter(
+    (item) => item.status === "pending",
+  );
+
   return (
     <section
       style={{
@@ -587,9 +744,11 @@ export default function SpaceMakeoverCommunicationAssistant(
         >
           SPACE MAKEOVER · AGENT
         </div>
+
         <h3 style={{ margin: 0, fontSize: 17 }}>
           客户沟通助手
         </h3>
+
         <p
           style={{
             margin: "6px 0 0",
@@ -633,6 +792,202 @@ export default function SpaceMakeoverCommunicationAssistant(
           : knowledgeError
             ? `学习知识未加载，当前使用基础规则：${knowledgeError}`
             : `已加载 ${knowledge.length} 条有效批准知识`}
+      </div>
+
+      <div
+        style={{
+          marginBottom: 14,
+          padding: 12,
+          border: "1px solid #e2e8f0",
+          borderRadius: 10,
+          background: "#f8fafc",
+        }}
+      >
+        <div
+          style={{
+            fontSize: 13,
+            fontWeight: 700,
+            marginBottom: 5,
+          }}
+        >
+          业务经验学习
+        </div>
+
+        <p
+          style={{
+            margin: "0 0 10px",
+            fontSize: 11,
+            lineHeight: 1.7,
+            color: "#64748b",
+          }}
+        >
+          从已有订单、报价和交付归档中提取统计经验，形成待审核候选。
+          系统不会自动批准知识，也不会自动改变正式业务规则。
+        </p>
+
+        <button
+          type="button"
+          onClick={() => void generateLearning()}
+          disabled={generating || !knowledgeReady}
+          style={{
+            width: "100%",
+            minHeight: 43,
+            border: 0,
+            borderRadius: 8,
+            background: "#0f172a",
+            color: "#ffffff",
+            fontSize: 13,
+            fontWeight: 700,
+            cursor:
+              generating || !knowledgeReady
+                ? "wait"
+                : "pointer",
+            opacity:
+              generating || !knowledgeReady
+                ? 0.6
+                : 1,
+          }}
+        >
+          {generating
+            ? "正在分析业务记录…"
+            : "从业务记录生成学习候选"}
+        </button>
+
+        {learningMessage ? (
+          <p
+            role="status"
+            style={{
+              margin: "9px 0 0",
+              fontSize: 12,
+              lineHeight: 1.7,
+              color: "#334155",
+            }}
+          >
+            {learningMessage}
+          </p>
+        ) : null}
+
+        {learningError ? (
+          <p
+            role="alert"
+            style={{
+              margin: "7px 0 0",
+              fontSize: 11,
+              lineHeight: 1.7,
+              color: "#b91c1c",
+              overflowWrap: "anywhere",
+            }}
+          >
+            错误：{learningError}
+          </p>
+        ) : null}
+
+        <div
+          style={{
+            marginTop: 12,
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 8,
+            fontSize: 11,
+            color: "#64748b",
+          }}
+        >
+          <span>
+            {candidateReady
+              ? `待审核候选：${pendingCandidates.length} 条`
+              : "正在读取候选…"}
+          </span>
+          <span>已批准知识：{knowledge.length} 条</span>
+        </div>
+
+        {pendingCandidates.length > 0 ? (
+          <div style={{ marginTop: 10 }}>
+            {pendingCandidates.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  marginTop: 9,
+                  padding: 11,
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 8,
+                  background: "#ffffff",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <strong style={{ fontSize: 13 }}>
+                    {item.title}
+                  </strong>
+
+                  <span
+                    style={{
+                      padding: "3px 7px",
+                      borderRadius: 6,
+                      background: "#fff7ed",
+                      color: "#9a3412",
+                      fontSize: 10,
+                      fontWeight: 700,
+                    }}
+                  >
+                    待人工审核
+                  </span>
+                </div>
+
+                <p
+                  style={{
+                    margin: "8px 0",
+                    fontSize: 12,
+                    lineHeight: 1.75,
+                    color: "#334155",
+                  }}
+                >
+                  {item.summary}
+                </p>
+
+                <p
+                  style={{
+                    margin: "0 0 7px",
+                    fontSize: 12,
+                    lineHeight: 1.75,
+                    color: "#475569",
+                  }}
+                >
+                  建议：{item.recommendation}
+                </p>
+
+                <div
+                  style={{
+                    fontSize: 10,
+                    lineHeight: 1.7,
+                    color: "#64748b",
+                  }}
+                >
+                  样本订单：{item.sources?.length ?? 0} 笔
+                  {" · "}
+                  创建时间：{formatDate(item.createdAt)}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : candidateReady ? (
+          <p
+            style={{
+              margin: "10px 0 0",
+              fontSize: 11,
+              lineHeight: 1.7,
+              color: "#64748b",
+            }}
+          >
+            当前没有待审核候选。样本数量不足或尚未达到候选生成条件时，系统不会强行生成经验。
+          </p>
+        ) : null}
       </div>
 
       <label
@@ -681,6 +1036,7 @@ export default function SpaceMakeoverCommunicationAssistant(
             <strong style={{ fontSize: 14 }}>
               {result.category}
             </strong>
+
             <span
               style={{
                 padding: "4px 8px",
@@ -805,7 +1161,7 @@ export default function SpaceMakeoverCommunicationAssistant(
       >
         回复为辅助草稿，发送前请核对客户实际情况和已确认报价。
         涉及结构、燃气、水电、防水及施工安全的问题，不作远程专业判断。
-        系统不会自动发送客户消息。
+        系统不会自动发送客户消息。学习候选必须经过人工审核，不会自动成为正式知识。
       </p>
     </section>
   );
