@@ -101,6 +101,7 @@ const MAX_CANDIDATES = 200;
 const MAX_KNOWLEDGE = 300;
 const MAX_CAS_ATTEMPTS = 5;
 const MAX_SOURCE_ORDERS = 1000;
+const MAX_SOURCE_IDS_PER_ORDER = 500;
 
 function isObject(
   value: unknown,
@@ -174,7 +175,8 @@ function normalizeState(value: unknown): LearningState {
     knowledge:
       value.knowledge as SpaceMakeoverApprovedKnowledge[],
     updatedAt:
-      typeof value.updatedAt === "number"
+      typeof value.updatedAt === "number" &&
+      Number.isFinite(value.updatedAt)
         ? value.updatedAt
         : Date.now(),
   };
@@ -303,6 +305,15 @@ async function loadSnapshots(): Promise<OrderSnapshot[]> {
         listSpaceMakeoverDeliveryVersions(order.id),
       ]);
 
+      if (
+        quotes.length > MAX_SOURCE_IDS_PER_ORDER ||
+        archive.versions.length > MAX_SOURCE_IDS_PER_ORDER
+      ) {
+        throw new Error(
+          "SPACE_MAKEOVER_LEARNING_SOURCE_LIMIT",
+        );
+      }
+
       return {
         order,
         quotes,
@@ -344,7 +355,7 @@ function createCandidate(
       input.recommendation,
       1500,
     ),
-    metrics: input.metrics,
+    metrics: { ...input.metrics },
     sources: input.sources,
     status: "pending",
     createdAt: Date.now(),
@@ -503,10 +514,7 @@ function aggregateCustomerPattern(
     return null;
   }
 
-  const groups = new Map<
-    string,
-    OrderSnapshot[]
-  >();
+  const groups = new Map<string, OrderSnapshot[]>();
 
   for (const snapshot of snapshots) {
     const key = cleanText(
@@ -553,6 +561,23 @@ function aggregateCustomerPattern(
   });
 }
 
+function mergePendingCandidate(
+  existing: SpaceMakeoverLearningCandidate,
+  incoming: SpaceMakeoverLearningCandidate,
+): SpaceMakeoverLearningCandidate {
+  return {
+    ...existing,
+    title: incoming.title,
+    summary: incoming.summary,
+    recommendation: incoming.recommendation,
+    metrics: { ...incoming.metrics },
+    sources: incoming.sources,
+    status: "pending",
+    reviewedAt: null,
+    reviewNote: "",
+  };
+}
+
 export async function generateSpaceMakeoverLearningCandidates() {
   const snapshots = await loadSnapshots();
 
@@ -569,20 +594,31 @@ export async function generateSpaceMakeoverLearningCandidates() {
   );
 
   let added = 0;
+  let refreshed = 0;
   let existing = 0;
 
   const state = await mutateState((current) => {
     const candidates = [...current.candidates];
 
     for (const candidate of generated) {
-      const match = candidates.find(
+      const matchIndex = candidates.findIndex(
         (item) =>
           item.fingerprint === candidate.fingerprint &&
           item.status !== "revoked",
       );
 
-      if (match) {
-        existing += 1;
+      if (matchIndex >= 0) {
+        const match = candidates[matchIndex];
+
+        if (match.status === "pending") {
+          candidates[matchIndex] =
+            mergePendingCandidate(match, candidate);
+          refreshed += 1;
+        } else {
+          // Approved and rejected candidates remain immutable.
+          existing += 1;
+        }
+
         continue;
       }
 
@@ -606,6 +642,7 @@ export async function generateSpaceMakeoverLearningCandidates() {
     state,
     generatedCount: generated.length,
     addedCount: added,
+    refreshedCount: refreshed,
     existingCount: existing,
     sourceOrderCount: snapshots.length,
   };
@@ -659,7 +696,7 @@ export async function getSpaceMakeoverLearningState() {
 export async function approveSpaceMakeoverLearningCandidate(
   candidateId: string,
   reviewNote = "",
-) {
+): Promise<SpaceMakeoverApprovedKnowledge> {
   const id = cleanText(candidateId, 100);
   const note = cleanText(reviewNote, 1000);
 
@@ -669,11 +706,7 @@ export async function approveSpaceMakeoverLearningCandidate(
     );
   }
 
-  let approvedKnowledge:
-    | SpaceMakeoverApprovedKnowledge
-    | null = null;
-
-  await mutateState((current) => {
+  const state = await mutateState((current) => {
     const index = current.candidates.findIndex(
       (item) => item.id === id,
     );
@@ -704,7 +737,7 @@ export async function approveSpaceMakeoverLearningCandidate(
 
     const now = Date.now();
 
-    approvedKnowledge = {
+    const approvedKnowledge: SpaceMakeoverApprovedKnowledge = {
       id: `smk-${randomUUID()}`,
       candidateId: id,
       version: previousVersions.length + 1,
@@ -738,6 +771,14 @@ export async function approveSpaceMakeoverLearningCandidate(
     };
   });
 
+  const approvedKnowledge = state.knowledge
+    .filter(
+      (item) =>
+        item.candidateId === id &&
+        item.revokedAt === null,
+    )
+    .sort((a, b) => b.approvedAt - a.approvedAt)[0];
+
   if (!approvedKnowledge) {
     throw new Error(
       "SPACE_MAKEOVER_LEARNING_APPROVAL_FAILED",
@@ -750,7 +791,7 @@ export async function approveSpaceMakeoverLearningCandidate(
 export async function rejectSpaceMakeoverLearningCandidate(
   candidateId: string,
   reviewNote = "",
-) {
+): Promise<boolean> {
   const id = cleanText(candidateId, 100);
   const note = cleanText(reviewNote, 1000);
 
@@ -766,9 +807,7 @@ export async function rejectSpaceMakeoverLearningCandidate(
     );
   }
 
-  let rejected = false;
-
-  await mutateState((current) => {
+  const state = await mutateState((current) => {
     const index = current.candidates.findIndex(
       (item) => item.id === id,
     );
@@ -796,21 +835,23 @@ export async function rejectSpaceMakeoverLearningCandidate(
       reviewNote: note,
     };
 
-    rejected = true;
-
     return {
       ...current,
       candidates,
     };
   });
 
-  return rejected;
+  return state.candidates.some(
+    (item) =>
+      item.id === id &&
+      item.status === "rejected",
+  );
 }
 
 export async function revokeSpaceMakeoverApprovedKnowledge(
   knowledgeId: string,
   reviewNote = "",
-) {
+): Promise<boolean> {
   const id = cleanText(knowledgeId, 100);
   const note = cleanText(reviewNote, 1000);
 
@@ -820,9 +861,7 @@ export async function revokeSpaceMakeoverApprovedKnowledge(
     );
   }
 
-  let revoked = false;
-
-  await mutateState((current) => {
+  const state = await mutateState((current) => {
     const index = current.knowledge.findIndex(
       (item) => item.id === id,
     );
@@ -862,8 +901,6 @@ export async function revokeSpaceMakeoverApprovedKnowledge(
           : candidate,
     );
 
-    revoked = true;
-
     return {
       ...current,
       candidates,
@@ -871,7 +908,11 @@ export async function revokeSpaceMakeoverApprovedKnowledge(
     };
   });
 
-  return revoked;
+  return state.knowledge.some(
+    (item) =>
+      item.id === id &&
+      item.revokedAt !== null,
+  );
 }
 
 export async function listActiveSpaceMakeoverKnowledge() {
@@ -893,7 +934,7 @@ export async function listActiveSpaceMakeoverKnowledge() {
 
 export async function recordSpaceMakeoverKnowledgeUse(
   knowledgeId: string,
-) {
+): Promise<boolean> {
   const id = cleanText(knowledgeId, 100);
 
   if (!id) {
@@ -902,9 +943,7 @@ export async function recordSpaceMakeoverKnowledgeUse(
     );
   }
 
-  let used = false;
-
-  await mutateState((current) => {
+  const state = await mutateState((current) => {
     const index = current.knowledge.findIndex(
       (item) =>
         item.id === id &&
@@ -925,13 +964,16 @@ export async function recordSpaceMakeoverKnowledgeUse(
       lastUsedAt: Date.now(),
     };
 
-    used = true;
-
     return {
       ...current,
       knowledge,
     };
   });
 
-  return used;
+  return state.knowledge.some(
+    (item) =>
+      item.id === id &&
+      item.revokedAt === null &&
+      item.useCount > 0,
+  );
 }
