@@ -1,0 +1,937 @@
+import "server-only";
+
+import { createHash, randomUUID } from "node:crypto";
+import { storage } from "@/lib/server-storage";
+import {
+  listSpaceMakeoverRecords,
+  type SpaceMakeoverRecord,
+} from "@/lib/commercial/space-makeover-store";
+import {
+  listSpaceMakeoverQuotes,
+  type SpaceMakeoverQuote,
+} from "@/lib/commercial/space-makeover-quotes";
+import {
+  listSpaceMakeoverDeliveryVersions,
+  type SpaceMakeoverDeliveryVersion,
+} from "@/lib/commercial/space-makeover-delivery-versions";
+
+export type SpaceMakeoverLearningStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "revoked";
+
+export type SpaceMakeoverLearningKind =
+  | "CUSTOMER_PATTERN"
+  | "QUOTE_PATTERN"
+  | "DELIVERY_PATTERN"
+  | "INPUT_QUALITY";
+
+export interface SpaceMakeoverLearningSource {
+  orderId: string;
+  quoteIds: string[];
+  deliveryVersionIds: string[];
+}
+
+export interface SpaceMakeoverLearningMetrics {
+  sampleCount: number;
+  deliveredCount: number;
+  quoteRevisionRequests: number;
+  quoteRevisionRate: number;
+  averageDeliveryDays: number | null;
+  missingDimensionsCount: number;
+  missingBudgetCount: number;
+  missingStyleCount: number;
+  archivedDeliveryCount: number;
+}
+
+export interface SpaceMakeoverLearningCandidate {
+  id: string;
+  fingerprint: string;
+  kind: SpaceMakeoverLearningKind;
+  title: string;
+  summary: string;
+  recommendation: string;
+  metrics: SpaceMakeoverLearningMetrics;
+  sources: SpaceMakeoverLearningSource[];
+  status: SpaceMakeoverLearningStatus;
+  createdAt: number;
+  reviewedAt: number | null;
+  reviewNote: string;
+}
+
+export interface SpaceMakeoverApprovedKnowledge {
+  id: string;
+  candidateId: string;
+  version: number;
+  kind: SpaceMakeoverLearningKind;
+  title: string;
+  rule: string;
+  metrics: SpaceMakeoverLearningMetrics;
+  sourceCount: number;
+  approvedAt: number;
+  revokedAt: number | null;
+  useCount: number;
+  lastUsedAt: number | null;
+}
+
+interface LearningState {
+  revision: number;
+  candidates: SpaceMakeoverLearningCandidate[];
+  knowledge: SpaceMakeoverApprovedKnowledge[];
+  updatedAt: number;
+}
+
+export interface SpaceMakeoverLearningOverview {
+  revision: number;
+  candidateCount: number;
+  pendingCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  revokedCount: number;
+  activeKnowledgeCount: number;
+  sourceOrderCount: number;
+  generatedAt: number;
+}
+
+const STORAGE_KEY =
+  "aios:founder:space-makeover:learning";
+
+const MAX_CANDIDATES = 200;
+const MAX_KNOWLEDGE = 300;
+const MAX_CAS_ATTEMPTS = 5;
+const MAX_SOURCE_ORDERS = 1000;
+
+function isObject(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
+
+function cleanText(
+  value: unknown,
+  maxLength = 500,
+): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function emptyState(): LearningState {
+  return {
+    revision: 0,
+    candidates: [],
+    knowledge: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function normalizeState(value: unknown): LearningState {
+  if (value === null) {
+    return emptyState();
+  }
+
+  if (!isObject(value)) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_STORAGE_CORRUPTED",
+    );
+  }
+
+  if (
+    !Number.isSafeInteger(value.revision) ||
+    Number(value.revision) < 1 ||
+    !Array.isArray(value.candidates) ||
+    !Array.isArray(value.knowledge)
+  ) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_STORAGE_CORRUPTED",
+    );
+  }
+
+  if (
+    value.candidates.length > MAX_CANDIDATES ||
+    value.knowledge.length > MAX_KNOWLEDGE
+  ) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_STORAGE_CORRUPTED",
+    );
+  }
+
+  return {
+    revision: Number(value.revision),
+    candidates:
+      value.candidates as SpaceMakeoverLearningCandidate[],
+    knowledge:
+      value.knowledge as SpaceMakeoverApprovedKnowledge[],
+    updatedAt:
+      typeof value.updatedAt === "number"
+        ? value.updatedAt
+        : Date.now(),
+  };
+}
+
+async function assertReady(): Promise<void> {
+  if (storage.mode !== "redis") {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_REDIS_REQUIRED",
+    );
+  }
+
+  const health = await storage.health();
+
+  if (!health.success || health.mode !== "redis") {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_REDIS_UNAVAILABLE",
+    );
+  }
+}
+
+async function readState(): Promise<LearningState> {
+  await assertReady();
+
+  const stored = await storage.get<unknown>(
+    STORAGE_KEY,
+  );
+
+  return normalizeState(stored);
+}
+
+async function mutateState(
+  mutate: (current: LearningState) => LearningState,
+): Promise<LearningState> {
+  await assertReady();
+
+  for (
+    let attempt = 0;
+    attempt < MAX_CAS_ATTEMPTS;
+    attempt += 1
+  ) {
+    const current = await readState();
+    const changed = mutate(current);
+
+    const next: LearningState = {
+      ...changed,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+    };
+
+    const saved = await storage.compareAndSetRevision(
+      STORAGE_KEY,
+      current.revision,
+      next,
+    );
+
+    if (saved) {
+      return next;
+    }
+  }
+
+  throw new Error(
+    "SPACE_MAKEOVER_LEARNING_CONCURRENT_UPDATE",
+  );
+}
+
+function fingerprint(
+  kind: SpaceMakeoverLearningKind,
+  key: string,
+): string {
+  return createHash("sha256")
+    .update(`${kind}:${key}`)
+    .digest("hex");
+}
+
+function emptyMetrics(): SpaceMakeoverLearningMetrics {
+  return {
+    sampleCount: 0,
+    deliveredCount: 0,
+    quoteRevisionRequests: 0,
+    quoteRevisionRate: 0,
+    averageDeliveryDays: null,
+    missingDimensionsCount: 0,
+    missingBudgetCount: 0,
+    missingStyleCount: 0,
+    archivedDeliveryCount: 0,
+  };
+}
+
+function getDeliveryDays(
+  order: SpaceMakeoverRecord,
+): number | null {
+  if (
+    !Number.isFinite(order.createdAt) ||
+    !Number.isFinite(order.deliveredAt) ||
+    !order.deliveredAt ||
+    order.deliveredAt < order.createdAt
+  ) {
+    return null;
+  }
+
+  return (
+    order.deliveredAt - order.createdAt
+  ) / (24 * 60 * 60 * 1000);
+}
+
+interface OrderSnapshot {
+  order: SpaceMakeoverRecord;
+  quotes: SpaceMakeoverQuote[];
+  versions: SpaceMakeoverDeliveryVersion[];
+}
+
+async function loadSnapshots(): Promise<OrderSnapshot[]> {
+  const orders = await listSpaceMakeoverRecords();
+
+  if (orders.length > MAX_SOURCE_ORDERS) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_SOURCE_LIMIT",
+    );
+  }
+
+  return Promise.all(
+    orders.map(async (order) => {
+      const [quotes, archive] = await Promise.all([
+        listSpaceMakeoverQuotes(order.id),
+        listSpaceMakeoverDeliveryVersions(order.id),
+      ]);
+
+      return {
+        order,
+        quotes,
+        versions: archive.versions,
+      };
+    }),
+  );
+}
+
+function makeSource(
+  snapshot: OrderSnapshot,
+): SpaceMakeoverLearningSource {
+  return {
+    orderId: snapshot.order.id,
+    quoteIds: snapshot.quotes.map((quote) => quote.id),
+    deliveryVersionIds:
+      snapshot.versions.map((version) => version.id),
+  };
+}
+
+function createCandidate(
+  input: {
+    kind: SpaceMakeoverLearningKind;
+    key: string;
+    title: string;
+    summary: string;
+    recommendation: string;
+    metrics: SpaceMakeoverLearningMetrics;
+    sources: SpaceMakeoverLearningSource[];
+  },
+): SpaceMakeoverLearningCandidate {
+  return {
+    id: `sml-${randomUUID()}`,
+    fingerprint: fingerprint(input.kind, input.key),
+    kind: input.kind,
+    title: cleanText(input.title, 120),
+    summary: cleanText(input.summary, 1000),
+    recommendation: cleanText(
+      input.recommendation,
+      1500,
+    ),
+    metrics: input.metrics,
+    sources: input.sources,
+    status: "pending",
+    createdAt: Date.now(),
+    reviewedAt: null,
+    reviewNote: "",
+  };
+}
+
+function aggregateInputQuality(
+  snapshots: OrderSnapshot[],
+): SpaceMakeoverLearningCandidate | null {
+  const count = snapshots.length;
+
+  if (count < 2) {
+    return null;
+  }
+
+  const metrics = emptyMetrics();
+
+  metrics.sampleCount = count;
+  metrics.missingDimensionsCount =
+    snapshots.filter(
+      ({ order }) => !cleanText(order.dimensions),
+    ).length;
+  metrics.missingBudgetCount =
+    snapshots.filter(
+      ({ order }) => !cleanText(order.budget),
+    ).length;
+  metrics.missingStyleCount =
+    snapshots.filter(
+      ({ order }) => !cleanText(order.style),
+    ).length;
+
+  const incomplete =
+    metrics.missingDimensionsCount +
+    metrics.missingBudgetCount +
+    metrics.missingStyleCount;
+
+  if (incomplete === 0) {
+    return null;
+  }
+
+  return createCandidate({
+    kind: "INPUT_QUALITY",
+    key: "order-intake-completeness-v1",
+    title: "客户需求资料完整性",
+    summary:
+      `${count} 笔订单中，尺寸资料缺失 ${metrics.missingDimensionsCount} 笔，预算资料缺失 ${metrics.missingBudgetCount} 笔，风格资料缺失 ${metrics.missingStyleCount} 笔。统计不包含客户身份信息或原始沟通内容。`,
+    recommendation:
+      "在开始方案设计前，优先检查空间尺寸、预算范围和风格偏好。资料不足时先向客户补充确认，不根据缺失信息猜测尺寸或预算。",
+    metrics,
+    sources: snapshots.map(makeSource),
+  });
+}
+
+function aggregateQuotePattern(
+  snapshots: OrderSnapshot[],
+): SpaceMakeoverLearningCandidate | null {
+  const count = snapshots.length;
+
+  if (count < 2) {
+    return null;
+  }
+
+  const revisionSnapshots = snapshots.filter(
+    ({ quotes }) =>
+      quotes.some(
+        (quote) =>
+          quote.decision === "revision-requested",
+      ),
+  );
+
+  if (revisionSnapshots.length === 0) {
+    return null;
+  }
+
+  const metrics = emptyMetrics();
+
+  metrics.sampleCount = count;
+  metrics.quoteRevisionRequests =
+    revisionSnapshots.length;
+  metrics.quoteRevisionRate =
+    revisionSnapshots.length / count;
+
+  return createCandidate({
+    kind: "QUOTE_PATTERN",
+    key: "quote-revision-frequency-v1",
+    title: "客户报价修改情况",
+    summary:
+      `${revisionSnapshots.length} / ${count} 笔订单出现过报价修改请求，比例约为 ${Math.round(metrics.quoteRevisionRate * 100)}%。未保存客户原始留言，也不推断修改原因。`,
+    recommendation:
+      "创建报价时明确服务范围、交付内容、交付周期和修改次数。客户提出修改时，先确认变更范围，再创建新报价版本；不得将客户的修改请求自动视为接受报价。",
+    metrics,
+    sources: revisionSnapshots.map(makeSource),
+  });
+}
+
+function aggregateDeliveryPattern(
+  snapshots: OrderSnapshot[],
+): SpaceMakeoverLearningCandidate | null {
+  const delivered = snapshots.filter(
+    ({ order }) => order.stage === "delivered",
+  );
+
+  if (delivered.length < 2) {
+    return null;
+  }
+
+  const durations = delivered
+    .map(({ order }) => getDeliveryDays(order))
+    .filter(
+      (value): value is number =>
+        value !== null && Number.isFinite(value),
+    );
+
+  const archivedCount = delivered.reduce(
+    (sum, snapshot) =>
+      sum + snapshot.versions.length,
+    0,
+  );
+
+  const metrics = emptyMetrics();
+
+  metrics.sampleCount = snapshots.length;
+  metrics.deliveredCount = delivered.length;
+  metrics.archivedDeliveryCount = archivedCount;
+  metrics.averageDeliveryDays =
+    durations.length > 0
+      ? Math.round(
+          (
+            durations.reduce(
+              (sum, value) => sum + value,
+              0,
+            ) / durations.length
+          ) * 10,
+        ) / 10
+      : null;
+
+  return createCandidate({
+    kind: "DELIVERY_PATTERN",
+    key: "delivery-completion-pattern-v1",
+    title: "已完成订单交付模式",
+    summary:
+      `目前有 ${delivered.length} 笔已完成订单，归档交付版本共 ${archivedCount} 个。${metrics.averageDeliveryDays === null ? "现有时间数据不足以计算平均交付周期。" : `可计算订单的平均交付周期约为 ${metrics.averageDeliveryDays} 天。`}`,
+    recommendation:
+      "正式交付前检查问题诊断、布局方案、设计说明、图片引用、家具清单、预算说明和客户交接内容。只有客户实际确认的内容才能作为验收结果，不以生成文件或内部归档代替客户验收。",
+    metrics,
+    sources: delivered.map(makeSource),
+  });
+}
+
+function aggregateCustomerPattern(
+  snapshots: OrderSnapshot[],
+): SpaceMakeoverLearningCandidate | null {
+  if (snapshots.length < 2) {
+    return null;
+  }
+
+  const groups = new Map<
+    string,
+    OrderSnapshot[]
+  >();
+
+  for (const snapshot of snapshots) {
+    const key = cleanText(
+      snapshot.order.spaceType,
+      100,
+    ) || "未分类空间";
+
+    const current = groups.get(key) ?? [];
+    current.push(snapshot);
+    groups.set(key, current);
+  }
+
+  const recurring = [...groups.entries()]
+    .filter(([, items]) => items.length >= 2)
+    .sort((a, b) => b[1].length - a[1].length)[0];
+
+  if (!recurring) {
+    return null;
+  }
+
+  const [spaceType, items] = recurring;
+  const metrics = emptyMetrics();
+
+  metrics.sampleCount = items.length;
+  metrics.deliveredCount = items.filter(
+    ({ order }) => order.stage === "delivered",
+  ).length;
+  metrics.archivedDeliveryCount =
+    items.reduce(
+      (sum, item) => sum + item.versions.length,
+      0,
+    );
+
+  return createCandidate({
+    kind: "CUSTOMER_PATTERN",
+    key: `space-type:${spaceType.toLowerCase()}`,
+    title: `${spaceType}需求重复出现`,
+    summary:
+      `已有 ${items.length} 笔订单涉及“${spaceType}”。这只是订单分类的重复出现，不代表已经验证市场规模或客户偏好。`,
+    recommendation:
+      `可以将“${spaceType}”作为优先整理的案例模板方向，但每笔订单仍须根据现场照片、尺寸、预算和客户目标独立判断，不得直接套用其他客户方案。`,
+    metrics,
+    sources: items.map(makeSource),
+  });
+}
+
+export async function generateSpaceMakeoverLearningCandidates() {
+  const snapshots = await loadSnapshots();
+
+  const generated = [
+    aggregateInputQuality(snapshots),
+    aggregateQuotePattern(snapshots),
+    aggregateDeliveryPattern(snapshots),
+    aggregateCustomerPattern(snapshots),
+  ].filter(
+    (
+      candidate,
+    ): candidate is SpaceMakeoverLearningCandidate =>
+      candidate !== null,
+  );
+
+  let added = 0;
+  let existing = 0;
+
+  const state = await mutateState((current) => {
+    const candidates = [...current.candidates];
+
+    for (const candidate of generated) {
+      const match = candidates.find(
+        (item) =>
+          item.fingerprint === candidate.fingerprint &&
+          item.status !== "revoked",
+      );
+
+      if (match) {
+        existing += 1;
+        continue;
+      }
+
+      if (candidates.length >= MAX_CANDIDATES) {
+        throw new Error(
+          "SPACE_MAKEOVER_LEARNING_CANDIDATE_LIMIT",
+        );
+      }
+
+      candidates.push(candidate);
+      added += 1;
+    }
+
+    return {
+      ...current,
+      candidates,
+    };
+  });
+
+  return {
+    state,
+    generatedCount: generated.length,
+    addedCount: added,
+    existingCount: existing,
+    sourceOrderCount: snapshots.length,
+  };
+}
+
+export async function getSpaceMakeoverLearningState() {
+  const state = await readState();
+
+  const candidates = [...state.candidates].sort(
+    (a, b) => b.createdAt - a.createdAt,
+  );
+
+  const knowledge = [...state.knowledge].sort(
+    (a, b) => b.approvedAt - a.approvedAt,
+  );
+
+  const overview: SpaceMakeoverLearningOverview = {
+    revision: state.revision,
+    candidateCount: candidates.length,
+    pendingCount: candidates.filter(
+      (item) => item.status === "pending",
+    ).length,
+    approvedCount: candidates.filter(
+      (item) => item.status === "approved",
+    ).length,
+    rejectedCount: candidates.filter(
+      (item) => item.status === "rejected",
+    ).length,
+    revokedCount: candidates.filter(
+      (item) => item.status === "revoked",
+    ).length,
+    activeKnowledgeCount: knowledge.filter(
+      (item) => item.revokedAt === null,
+    ).length,
+    sourceOrderCount: new Set(
+      candidates.flatMap(
+        (item) =>
+          item.sources.map((source) => source.orderId),
+      ),
+    ).size,
+    generatedAt: state.updatedAt,
+  };
+
+  return {
+    overview,
+    candidates,
+    knowledge,
+  };
+}
+
+export async function approveSpaceMakeoverLearningCandidate(
+  candidateId: string,
+  reviewNote = "",
+) {
+  const id = cleanText(candidateId, 100);
+  const note = cleanText(reviewNote, 1000);
+
+  if (!id) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_INVALID_ID",
+    );
+  }
+
+  let approvedKnowledge:
+    | SpaceMakeoverApprovedKnowledge
+    | null = null;
+
+  await mutateState((current) => {
+    const index = current.candidates.findIndex(
+      (item) => item.id === id,
+    );
+
+    if (index < 0) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_CANDIDATE_NOT_FOUND",
+      );
+    }
+
+    const candidate = current.candidates[index];
+
+    if (candidate.status !== "pending") {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_CANDIDATE_NOT_PENDING",
+      );
+    }
+
+    const previousVersions = current.knowledge.filter(
+      (item) => item.candidateId === id,
+    );
+
+    if (current.knowledge.length >= MAX_KNOWLEDGE) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_KNOWLEDGE_LIMIT",
+      );
+    }
+
+    const now = Date.now();
+
+    approvedKnowledge = {
+      id: `smk-${randomUUID()}`,
+      candidateId: id,
+      version: previousVersions.length + 1,
+      kind: candidate.kind,
+      title: candidate.title,
+      rule: candidate.recommendation,
+      metrics: { ...candidate.metrics },
+      sourceCount: candidate.sources.length,
+      approvedAt: now,
+      revokedAt: null,
+      useCount: 0,
+      lastUsedAt: null,
+    };
+
+    const candidates = [...current.candidates];
+
+    candidates[index] = {
+      ...candidate,
+      status: "approved",
+      reviewedAt: now,
+      reviewNote: note,
+    };
+
+    return {
+      ...current,
+      candidates,
+      knowledge: [
+        ...current.knowledge,
+        approvedKnowledge,
+      ],
+    };
+  });
+
+  if (!approvedKnowledge) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_APPROVAL_FAILED",
+    );
+  }
+
+  return approvedKnowledge;
+}
+
+export async function rejectSpaceMakeoverLearningCandidate(
+  candidateId: string,
+  reviewNote = "",
+) {
+  const id = cleanText(candidateId, 100);
+  const note = cleanText(reviewNote, 1000);
+
+  if (!id) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_INVALID_ID",
+    );
+  }
+
+  if (!note) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_REVIEW_NOTE_REQUIRED",
+    );
+  }
+
+  let rejected = false;
+
+  await mutateState((current) => {
+    const index = current.candidates.findIndex(
+      (item) => item.id === id,
+    );
+
+    if (index < 0) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_CANDIDATE_NOT_FOUND",
+      );
+    }
+
+    const candidate = current.candidates[index];
+
+    if (candidate.status !== "pending") {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_CANDIDATE_NOT_PENDING",
+      );
+    }
+
+    const candidates = [...current.candidates];
+
+    candidates[index] = {
+      ...candidate,
+      status: "rejected",
+      reviewedAt: Date.now(),
+      reviewNote: note,
+    };
+
+    rejected = true;
+
+    return {
+      ...current,
+      candidates,
+    };
+  });
+
+  return rejected;
+}
+
+export async function revokeSpaceMakeoverApprovedKnowledge(
+  knowledgeId: string,
+  reviewNote = "",
+) {
+  const id = cleanText(knowledgeId, 100);
+  const note = cleanText(reviewNote, 1000);
+
+  if (!id) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_INVALID_ID",
+    );
+  }
+
+  let revoked = false;
+
+  await mutateState((current) => {
+    const index = current.knowledge.findIndex(
+      (item) => item.id === id,
+    );
+
+    if (index < 0) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_KNOWLEDGE_NOT_FOUND",
+      );
+    }
+
+    const knowledge = current.knowledge[index];
+
+    if (knowledge.revokedAt !== null) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_KNOWLEDGE_ALREADY_REVOKED",
+      );
+    }
+
+    const now = Date.now();
+    const nextKnowledge = [...current.knowledge];
+
+    nextKnowledge[index] = {
+      ...knowledge,
+      revokedAt: now,
+    };
+
+    const candidates = current.candidates.map(
+      (candidate) =>
+        candidate.id === knowledge.candidateId
+          ? {
+              ...candidate,
+              status: "revoked" as const,
+              reviewedAt: now,
+              reviewNote:
+                note || "正式知识已撤销。",
+            }
+          : candidate,
+    );
+
+    revoked = true;
+
+    return {
+      ...current,
+      candidates,
+      knowledge: nextKnowledge,
+    };
+  });
+
+  return revoked;
+}
+
+export async function listActiveSpaceMakeoverKnowledge() {
+  const state = await readState();
+
+  return state.knowledge
+    .filter((item) => item.revokedAt === null)
+    .sort((a, b) => a.approvedAt - b.approvedAt)
+    .map((item) => ({
+      id: item.id,
+      version: item.version,
+      kind: item.kind,
+      title: item.title,
+      rule: item.rule,
+      approvedAt: item.approvedAt,
+      useCount: item.useCount,
+    }));
+}
+
+export async function recordSpaceMakeoverKnowledgeUse(
+  knowledgeId: string,
+) {
+  const id = cleanText(knowledgeId, 100);
+
+  if (!id) {
+    throw new Error(
+      "SPACE_MAKEOVER_LEARNING_INVALID_ID",
+    );
+  }
+
+  let used = false;
+
+  await mutateState((current) => {
+    const index = current.knowledge.findIndex(
+      (item) =>
+        item.id === id &&
+        item.revokedAt === null,
+    );
+
+    if (index < 0) {
+      throw new Error(
+        "SPACE_MAKEOVER_LEARNING_KNOWLEDGE_NOT_ACTIVE",
+      );
+    }
+
+    const knowledge = [...current.knowledge];
+
+    knowledge[index] = {
+      ...knowledge[index],
+      useCount: knowledge[index].useCount + 1,
+      lastUsedAt: Date.now(),
+    };
+
+    used = true;
+
+    return {
+      ...current,
+      knowledge,
+    };
+  });
+
+  return used;
+}
