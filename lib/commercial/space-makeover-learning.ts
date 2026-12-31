@@ -36,6 +36,8 @@ export interface SpaceMakeoverLearningSource {
 export interface SpaceMakeoverLearningMetrics {
   sampleCount: number;
   deliveredCount: number;
+  paidOrderCount: number;
+  fullyPaidOrderCount: number;
   quoteRevisionRequests: number;
   quoteRevisionRate: number;
   averageDeliveryDays: number | null;
@@ -255,6 +257,8 @@ function emptyMetrics(): SpaceMakeoverLearningMetrics {
   return {
     sampleCount: 0,
     deliveredCount: 0,
+    paidOrderCount: 0,
+    fullyPaidOrderCount: 0,
     quoteRevisionRequests: 0,
     quoteRevisionRate: 0,
     averageDeliveryDays: null,
@@ -541,6 +545,15 @@ function aggregateCustomerPattern(
   metrics.deliveredCount = items.filter(
     ({ order }) => order.stage === "delivered",
   ).length;
+  metrics.paidOrderCount = items.filter(
+    ({ order }) => order.paidAmountFen > 0,
+  ).length;
+  metrics.fullyPaidOrderCount = items.filter(
+    ({ order }) =>
+      order.paymentStatus === "paid" &&
+      order.paidAmountFen >= order.quotedAmountFen &&
+      order.quotedAmountFen > 0,
+  ).length;
   metrics.archivedDeliveryCount =
     items.reduce(
       (sum, item) => sum + item.versions.length,
@@ -552,7 +565,7 @@ function aggregateCustomerPattern(
     key: `space-type:${spaceType.toLowerCase()}`,
     title: `${spaceType}需求重复出现`,
     summary:
-      `已有 ${items.length} 笔订单涉及“${spaceType}”。这只是订单分类的重复出现，不代表已经验证市场规模或客户偏好。`,
+      `已有 ${items.length} 笔订单涉及“${spaceType}”，其中 ${metrics.deliveredCount} 笔已完成交付，${metrics.fullyPaidOrderCount} 笔已全额收款。订单分类、交付和收款是不同信号；这些数据仍不足以证明市场规模或客户偏好。`,
     recommendation:
       `建议将“${spaceType}”整理为案例模板方向，而不是通用设计规则。模板应逐单记录房间长宽高、门窗位置、现有家具尺寸、主要收纳需求、预算上限和客户优先目标。资料缺失时先向客户补充确认。模板只用于整理布局备选、收纳分区和家具尺寸核对清单，不得直接复制其他客户的布局、商品或价格。后续结合真实订单的客户采纳情况、交付验收、实际成本和修改记录持续验证，再决定是否形成正式知识。`,
     metrics,
@@ -610,9 +623,10 @@ function getAutomaticActivationReason(
     case "CUSTOMER_PATTERN":
       if (
         metrics.sampleCount >= 5 &&
-        metrics.deliveredCount >= 3
+        metrics.deliveredCount >= 3 &&
+        metrics.fullyPaidOrderCount >= 3
       ) {
-        return "至少5笔同类空间订单，其中3笔已完成交付；仅启用案例整理参考，不直接复制设计或价格。";
+        return "至少5笔同类空间订单，其中3笔已完成交付且全额收款；仅启用案例整理参考，不直接复制设计或价格。";
       }
 
       return null;
