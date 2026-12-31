@@ -14,6 +14,10 @@ import {
   listSpaceMakeoverDeliveryVersions,
   type SpaceMakeoverDeliveryVersion,
 } from "@/lib/commercial/space-makeover-delivery-versions";
+import {
+  listSpaceMakeoverCloseouts,
+  type SpaceMakeoverCloseout,
+} from "@/lib/commercial/space-makeover-closeout";
 
 export type SpaceMakeoverLearningStatus =
   | "pending"
@@ -25,6 +29,7 @@ export type SpaceMakeoverLearningKind =
   | "CUSTOMER_PATTERN"
   | "QUOTE_PATTERN"
   | "DELIVERY_PATTERN"
+  | "DELIVERY_OUTCOME"
   | "INPUT_QUALITY";
 
 export interface SpaceMakeoverLearningSource {
@@ -45,6 +50,12 @@ export interface SpaceMakeoverLearningMetrics {
   missingBudgetCount: number;
   missingStyleCount: number;
   archivedDeliveryCount: number;
+
+  closeoutCount?: number;
+  customerAcceptedCount?: number;
+  customerAcceptanceRate?: number;
+  averageActualCostFen?: number | null;
+  averageProductionMinutes?: number | null;
 }
 
 export interface SpaceMakeoverLearningCandidate {
@@ -290,16 +301,24 @@ interface OrderSnapshot {
   order: SpaceMakeoverRecord;
   quotes: SpaceMakeoverQuote[];
   versions: SpaceMakeoverDeliveryVersion[];
+  closeout: SpaceMakeoverCloseout | null;
 }
 
 async function loadSnapshots(): Promise<OrderSnapshot[]> {
-  const orders = await listSpaceMakeoverRecords();
+  const [orders, closeouts] = await Promise.all([
+    listSpaceMakeoverRecords(),
+    listSpaceMakeoverCloseouts(),
+  ]);
 
   if (orders.length > MAX_SOURCE_ORDERS) {
     throw new Error(
       "SPACE_MAKEOVER_LEARNING_SOURCE_LIMIT",
     );
   }
+
+  const closeoutByOrder = new Map(
+    closeouts.map((item) => [item.orderId, item]),
+  );
 
   return Promise.all(
     orders.map(async (order) => {
@@ -321,6 +340,7 @@ async function loadSnapshots(): Promise<OrderSnapshot[]> {
         order,
         quotes,
         versions: archive.versions,
+        closeout: closeoutByOrder.get(order.id) ?? null,
       };
     }),
   );
@@ -510,6 +530,95 @@ function aggregateDeliveryPattern(
   });
 }
 
+/**
+ * v0.11:
+ * 从现有订单复盘记录中提取交付结果统计。
+ *
+ * 只读取结构化统计字段：
+ * - actualCostFen
+ * - productionMinutes
+ * - customerAccepted
+ *
+ * 不读取或传播 customerFeedback 和 closeoutNotes。
+ * 不将内部复盘数据写回订单或复盘存储。
+ */
+function aggregateDeliveryOutcome(
+  snapshots: OrderSnapshot[],
+): SpaceMakeoverLearningCandidate | null {
+  const completed = snapshots.filter(
+    (snapshot) => snapshot.closeout !== null,
+  );
+
+  if (completed.length === 0) {
+    return null;
+  }
+
+  const acceptedCount = completed.filter(
+    (snapshot) =>
+      snapshot.closeout?.customerAccepted === true,
+  ).length;
+
+  const totalCostFen = completed.reduce(
+    (sum, snapshot) =>
+      sum + (snapshot.closeout?.actualCostFen ?? 0),
+    0,
+  );
+
+  const totalProductionMinutes = completed.reduce(
+    (sum, snapshot) =>
+      sum + (snapshot.closeout?.productionMinutes ?? 0),
+    0,
+  );
+
+  const acceptanceRate =
+    acceptedCount / completed.length;
+
+  const averageActualCostFen = Math.round(
+    totalCostFen / completed.length,
+  );
+
+  const averageProductionMinutes = Math.round(
+    totalProductionMinutes / completed.length,
+  );
+
+  const metrics = emptyMetrics();
+
+  metrics.sampleCount = completed.length;
+  metrics.closeoutCount = completed.length;
+  metrics.customerAcceptedCount = acceptedCount;
+  metrics.customerAcceptanceRate = acceptanceRate;
+  metrics.averageActualCostFen = averageActualCostFen;
+  metrics.averageProductionMinutes =
+    averageProductionMinutes;
+
+  metrics.deliveredCount = completed.filter(
+    ({ order }) => order.stage === "delivered",
+  ).length;
+
+  metrics.paidOrderCount = completed.filter(
+    ({ order }) => order.paidAmountFen > 0,
+  ).length;
+
+  metrics.fullyPaidOrderCount = completed.filter(
+    ({ order }) =>
+      order.paymentStatus === "paid" &&
+      order.quotedAmountFen > 0 &&
+      order.paidAmountFen >= order.quotedAmountFen,
+  ).length;
+
+  return createCandidate({
+    kind: "DELIVERY_OUTCOME",
+    key: "customer-acceptance-and-delivery-economics-v1",
+    title: "真实交付结果与客户验收",
+    summary:
+      `${completed.length} 笔订单已有交付复盘记录，其中 ${acceptedCount} 笔客户确认验收，验收比例约 ${Math.round(acceptanceRate * 100)}%。平均实际直接成本约 ¥${(averageActualCostFen / 100).toFixed(2)}，平均制作耗时约 ${averageProductionMinutes} 分钟。统计不包含客户原始反馈或内部复盘备注。`,
+    recommendation:
+      "交付前检查方案内容、图片资产、预算说明和客户需求是否一致；交付后单独记录客户是否实际验收。未验收的订单应继续跟进问题，不得将内部归档、文件生成或已收款直接视为客户满意。实际成本和制作耗时仅作为内部经营复盘参考，不自动调整报价或对客户作出承诺。",
+    metrics,
+    sources: completed.map(makeSource),
+  });
+}
+
 function aggregateCustomerPattern(
   snapshots: OrderSnapshot[],
 ): SpaceMakeoverLearningCandidate | null {
@@ -575,7 +684,8 @@ function aggregateCustomerPattern(
 
 /**
  * 低风险自动启用门槛。
- * 自动知识只用于内部检查、资料整理和辅助参考，
+ *
+ * 自动知识只用于内部检查、资料整理和辅助参考。
  * 不得修改报价、付款、退款、合同、客户承诺或专业安全规则。
  */
 function getAutomaticActivationReason(
@@ -616,6 +726,16 @@ function getAutomaticActivationReason(
         metrics.archivedDeliveryCount >= 3
       ) {
         return "至少3笔完成交付并形成归档记录；仅用于交付检查清单，不代表客户已验收。";
+      }
+
+      return null;
+
+    case "DELIVERY_OUTCOME":
+      if (
+        (metrics.closeoutCount ?? 0) >= 5 &&
+        (metrics.customerAcceptedCount ?? 0) >= 3
+      ) {
+        return "至少5笔真实订单形成交付复盘，其中至少3笔得到客户验收；仅启用内部交付质量检查建议，不涉及报价、付款或客户承诺。";
       }
 
       return null;
@@ -695,6 +815,7 @@ export async function generateSpaceMakeoverLearningCandidates() {
     aggregateInputQuality(snapshots),
     aggregateQuotePattern(snapshots),
     aggregateDeliveryPattern(snapshots),
+    aggregateDeliveryOutcome(snapshots),
     aggregateCustomerPattern(snapshots),
   ].filter(
     (
