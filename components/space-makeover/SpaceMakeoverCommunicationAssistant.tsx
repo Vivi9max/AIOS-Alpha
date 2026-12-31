@@ -28,10 +28,20 @@ type Knowledge = {
 
 type Result = {
   category: string;
+  relatedTopics: string[];
   risk: "normal" | "caution" | "professional";
   reply: string;
   internalNote: string;
   knowledgeUsed: string[];
+};
+
+type Intent = {
+  storage: boolean;
+  furnitureBudget: boolean;
+  effect: boolean;
+  quote: boolean;
+  delivery: boolean;
+  intake: boolean;
 };
 
 const SESSION_KEY = "aios-founder-access-key";
@@ -73,6 +83,7 @@ function relevantKnowledge(
   } else if (category === "资料与开始流程") {
     allowedKinds = ["INPUT_QUALITY"];
   } else if (
+    category === "空间布局与收纳" ||
     category === "家具与预算建议" ||
     category === "需要进一步确认"
   ) {
@@ -82,6 +93,132 @@ function relevantKnowledge(
   return knowledge
     .filter((item) => allowedKinds.includes(item.kind))
     .slice(0, 3);
+}
+
+function detectIntent(q: string): Intent {
+  // 普通预算问题中的“多少钱”不能单独触发正式报价分类。
+  // 只有明确涉及本服务收费或交易行为时才进入报价分类。
+  const quote =
+    includesAny(q, [
+      "服务费",
+      "设计费",
+      "咨询费",
+      "你们收费",
+      "你们多少钱",
+      "你们的价格",
+      "你们怎么收费",
+      "正式报价",
+      "报价单",
+      "报价多少",
+      "服务报价",
+      "套餐价格",
+      "套餐多少钱",
+      "怎么付款",
+      "如何付款",
+      "付款方式",
+      "微信转账",
+      "收款",
+      "定金",
+      "退款",
+      "退费",
+      "付费",
+      "下单",
+      "付款",
+      "支付",
+    ]);
+
+  const storage = includesAny(q, [
+    "收纳",
+    "储物",
+    "储藏",
+    "空间太小",
+    "房间太小",
+    "卧室太小",
+    "小卧室",
+    "小空间",
+    "增加空间",
+    "增加收纳",
+    "增加储物",
+    "节省空间",
+    "利用空间",
+    "空间利用",
+    "布局",
+    "动线",
+    "衣柜",
+    "储物柜",
+    "收纳柜",
+    "榻榻米",
+    "床底",
+    "墙面空间",
+  ]);
+
+  const furnitureBudget = includesAny(q, [
+    "家具",
+    "尺寸",
+    "购买",
+    "怎么买",
+    "材料",
+    "清单",
+    "预算",
+    "元左右",
+    "以内",
+    "花多少钱",
+    "需要多少钱",
+    "大概多少钱",
+    "购买成本",
+    "家具价格",
+    "推荐",
+    "性价比",
+    "桌子",
+    "床",
+    "沙发",
+    "书柜",
+  ]);
+
+  const effect = includesAny(q, [
+    "效果图",
+    "效果",
+    "保证",
+    "实景",
+    "一样吗",
+    "能实现吗",
+    "施工",
+    "落地",
+    "装修公司",
+    "完工",
+    "实际装修",
+    "实际效果",
+  ]);
+
+  const delivery = includesAny(q, [
+    "几天",
+    "多久",
+    "什么时候",
+    "交付",
+    "修改几次",
+    "能不能快",
+    "进度",
+  ]);
+
+  const intake = includesAny(q, [
+    "需要什么",
+    "怎么开始",
+    "怎么提供",
+    "发照片",
+    "户型图",
+    "资料",
+    "怎么做",
+    "怎么测量",
+  ]);
+
+  return {
+    storage,
+    furnitureBudget,
+    effect,
+    quote,
+    delivery,
+    intake,
+  };
 }
 
 function buildReply(
@@ -112,9 +249,11 @@ function buildReply(
 
   let result: Omit<Result, "knowledgeUsed">;
 
+  // 安全事项始终拥有最高优先级。
   if (includesAny(q, safetyWords)) {
     result = {
       category: "专业安全事项",
+      relatedTopics: [],
       risk: "professional",
       reply:
         `${customer}，这类问题涉及房屋结构或专业施工安全，` +
@@ -124,133 +263,134 @@ function buildReply(
       internalNote:
         "不要给出拆改、水电、燃气、防水或结构安全结论。必要时建议客户先取得专业人员的现场意见。",
     };
-  } else if (
-    includesAny(q, [
-      "多少钱",
-      "价格",
-      "报价",
-      "收费",
-      "怎么付款",
-      "付款",
-      "收款",
-      "微信转账",
-      "定金",
-      "退款",
-    ])
-  ) {
-    result = {
-      category: "报价与交易",
-      risk: "caution",
-      reply:
-        `${customer}，我们会先根据您的空间情况和实际需求确认服务范围，` +
-        "再提供正式报价。正式报价会写明服务内容、费用、交付时间和修改次数。" +
-        "您确认报价后，我们再单独沟通具体付款方式；实际到账核实后才会启动设计工作。" +
-        "在正式报价确认前，不需要先行付款。",
-      internalNote:
-        "不要自行承诺未确认的优惠、退款条件或付款渠道。以正式报价记录为准；收到款项后必须人工核实。",
-    };
-  } else if (
-    includesAny(q, [
-      "几天",
-      "多久",
-      "什么时候",
-      "交付",
-      "修改几次",
-      "能不能快",
-      "进度",
-    ])
-  ) {
-    result = {
-      category: "交付周期",
-      risk: "normal",
-      reply:
-        `${customer}，交付周期和修改次数会以您确认的正式报价为准。` +
-        "我们会先核对资料是否完整，再开始制作方案。如果照片、尺寸或需求信息不足，" +
-        "会先向您补充确认，避免因为信息不准确影响最终交付。",
-      internalNote:
-        "发送前核对已接受报价中的交付周期和修改次数，不要自行承诺更短时间或额外修改。",
-    };
-  } else if (
-    includesAny(q, [
-      "家具",
-      "尺寸",
-      "购买",
-      "怎么买",
-      "材料",
-      "清单",
-      "预算",
-      "多少钱能装",
-      "推荐",
-    ])
-  ) {
-    result = {
-      category: "家具与预算建议",
-      risk: "caution",
-      reply:
-        `${customer}，我们可以根据您提供的空间尺寸、预算和使用需求，` +
-        "整理家具尺寸建议、搭配方向和参考清单，并尽量考虑实际空间动线。" +
-        "清单中的价格属于参考估算，具体售价、库存、尺寸和安装条件，" +
-        "需要以购买平台或供应商的实时信息为准。我们目前不代替商家销售或承诺施工。",
-      internalNote:
-        "家具尺寸应结合客户实际测量数据。没有准确尺寸时，明确标注为初步建议，不保证商品适配。",
-    };
-  } else if (
-    includesAny(q, [
-      "效果",
-      "保证",
-      "实景",
-      "一样吗",
-      "能实现吗",
-      "施工",
-      "落地",
-      "装修公司",
-    ])
-  ) {
-    result = {
-      category: "方案效果与实施",
-      risk: "caution",
-      reply:
-        `${customer}，我们提供的是空间优化方案和概念效果参考，` +
-        "会尽量根据您提供的照片、尺寸和预算进行设计。效果图不等同于施工实景，" +
-        "最终效果还会受到现场尺寸、采光、材料、产品和施工条件影响。" +
-        "涉及现场施工的部分，建议由当地专业人员核查并实施。",
-      internalNote:
-        "不得承诺效果图与完工实景完全一致，不得将概念图描述为真实施工案例。",
-    };
-  } else if (
-    includesAny(q, [
-      "需要什么",
-      "怎么开始",
-      "怎么提供",
-      "发照片",
-      "户型图",
-      "资料",
-      "怎么做",
-    ])
-  ) {
-    result = {
-      category: "资料与开始流程",
-      risk: "normal",
-      reply:
-        `${customer}，您可以先提供需要改造空间的清晰照片、` +
-        "大致尺寸、所在城市、预算范围，以及最希望解决的问题。" +
-        "如果有户型图，也可以一并提供。我们会先检查资料是否足够，" +
-        "再确认适合的服务范围和正式报价。暂时没有完整尺寸也没关系，可以先提供现有资料。",
-      internalNote:
-        "优先补齐空间照片、尺寸、预算和改造目标。提醒客户不要发送身份证号、银行卡号或无关隐私资料。",
-    };
   } else {
-    result = {
-      category: "需要进一步确认",
-      risk: "caution",
-      reply:
-        `${customer}，谢谢您的说明。为了避免给您不准确的建议，` +
-        "我想先确认一下：您目前最希望解决的是空间布局、收纳、家具搭配、预算控制，" +
-        "还是涉及现场施工的具体问题？您可以补充一张相关空间照片或简单描述，" +
-        "我们确认后再给您更准确的答复。",
-      internalNote:
-        "未匹配到明确问题类型。不要猜测客户意图，不要编造专业结论；先澄清问题。",
-    };
+    const intent = detectIntent(q);
+
+    // 明确的服务收费、付款和交易问题才进入此分支。
+    if (intent.quote) {
+      result = {
+        category: "报价与交易",
+        relatedTopics: [],
+        risk: "caution",
+        reply:
+          `${customer}，我们会先根据您的空间情况和实际需求确认服务范围，` +
+          "再提供正式报价。正式报价会写明服务内容、费用、交付时间和修改次数。" +
+          "您确认报价后，我们再单独沟通具体付款方式；实际到账核实后才会启动设计工作。" +
+          "在正式报价确认前，不需要先行付款。",
+        internalNote:
+          "不要自行承诺未确认的优惠、退款条件或付款渠道。以正式报价记录为准；收到款项后必须人工核实。",
+      };
+    } else if (intent.delivery) {
+      result = {
+        category: "交付周期",
+        relatedTopics: [],
+        risk: "normal",
+        reply:
+          `${customer}，交付周期和修改次数会以您确认的正式报价为准。` +
+          "我们会先核对资料是否完整，再开始制作方案。如果照片、尺寸或需求信息不足，" +
+          "会先向您补充确认，避免因为信息不准确影响最终交付。",
+        internalNote:
+          "发送前核对已接受报价中的交付周期和修改次数，不要自行承诺更短时间或额外修改。",
+      };
+    } else if (intent.storage) {
+      const relatedTopics: string[] = [];
+
+      if (intent.furnitureBudget) {
+        relatedTopics.push("家具与预算建议");
+      }
+
+      if (intent.effect) {
+        relatedTopics.push("方案效果与实施");
+      }
+
+      let reply =
+        `${customer}，可以的。针对卧室空间较小、希望增加收纳的情况，` +
+        "我们会优先考虑现有空间的利用率、日常使用动线，以及家具尺寸是否适配，" +
+        "而不是简单地增加柜子或家具。";
+
+      if (intent.furnitureBudget) {
+        reply +=
+          "您提到的预算可以先作为方案规划的控制上限。" +
+          "我们会优先区分必要收纳、可选家具和其他支出，再根据实际尺寸整理建议。" +
+          "目前还不能仅凭预算确认具体购买清单或实际花费，家具售价、配送、安装和尺寸适配需要逐项核对。";
+      }
+
+      if (intent.effect) {
+        reply +=
+          "效果图会作为改造概念参考，帮助您理解布局和搭配方向，" +
+          "但不能保证与最终实际装修效果完全一致，实际结果还会受到现场尺寸、采光、材料和施工条件影响。";
+      }
+
+      reply +=
+        "您可以先发一张卧室全景照片，并补充房间长、宽、大致高度，" +
+        "以及床、衣柜等现有家具的大致尺寸。我们收到后再判断哪些位置适合增加收纳。";
+
+      result = {
+        category: "空间布局与收纳",
+        relatedTopics,
+        risk: "caution",
+        reply,
+        internalNote:
+          "先核对房间尺寸、门窗位置、床和衣柜尺寸及通道宽度。预算只是客户的规划上限，不代表已确认的采购成本。不要承诺商品价格、库存、安装条件或效果图与实景完全一致。",
+      };
+    } else if (intent.furnitureBudget) {
+      result = {
+        category: "家具与预算建议",
+        relatedTopics: intent.effect
+          ? ["方案效果与实施"]
+          : [],
+        risk: "caution",
+        reply:
+          `${customer}，我们可以根据您提供的空间尺寸、预算和使用需求，` +
+          "整理家具尺寸建议、搭配方向和参考清单，并尽量考虑实际空间动线。" +
+          "清单中的价格属于参考估算，具体售价、库存、尺寸和安装条件，" +
+          "需要以购买平台或供应商的实时信息为准。我们目前不代替商家销售或承诺施工。" +
+          (intent.effect
+            ? "效果图属于概念参考，不等同于最终施工实景，实际效果还会受到现场条件和施工质量影响。"
+            : ""),
+        internalNote:
+          "家具尺寸应结合客户实际测量数据。没有准确尺寸时，明确标注为初步建议，不保证商品适配。不得将预算估算描述为确定采购报价。",
+      };
+    } else if (intent.effect) {
+      result = {
+        category: "方案效果与实施",
+        relatedTopics: [],
+        risk: "caution",
+        reply:
+          `${customer}，我们提供的是空间优化方案和概念效果参考，` +
+          "会尽量根据您提供的照片、尺寸和预算进行设计。效果图不等同于施工实景，" +
+          "最终效果还会受到现场尺寸、采光、材料、产品和施工条件影响。" +
+          "涉及现场施工的部分，建议由当地专业人员核查并实施。",
+        internalNote:
+          "不得承诺效果图与完工实景完全一致，不得将概念图描述为真实施工案例。",
+      };
+    } else if (intent.intake) {
+      result = {
+        category: "资料与开始流程",
+        relatedTopics: [],
+        risk: "normal",
+        reply:
+          `${customer}，您可以先提供需要改造空间的清晰照片、` +
+          "大致尺寸、所在城市、预算范围，以及最希望解决的问题。" +
+          "如果有户型图，也可以一并提供。我们会先检查资料是否足够，" +
+          "再确认适合的服务范围和正式报价。暂时没有完整尺寸也没关系，可以先提供现有资料。",
+        internalNote:
+          "优先补齐空间照片、尺寸、预算和改造目标。提醒客户不要发送身份证号、银行卡号或无关隐私资料。",
+      };
+    } else {
+      result = {
+        category: "需要进一步确认",
+        relatedTopics: [],
+        risk: "caution",
+        reply:
+          `${customer}，谢谢您的说明。为了避免给您不准确的建议，` +
+          "我想先确认一下：您目前最希望解决的是空间布局、收纳、家具搭配、预算控制，" +
+          "还是涉及现场施工的具体问题？您可以补充一张相关空间照片或简单描述，" +
+          "我们确认后再给您更准确的答复。",
+        internalNote:
+          "未匹配到明确问题类型。不要猜测客户意图，不要编造专业结论；先澄清问题。",
+      };
+    }
   }
 
   const applied = relevantKnowledge(
@@ -542,6 +682,32 @@ export default function SpaceMakeoverCommunicationAssistant(
               {riskLabel[result.risk]}
             </span>
           </div>
+
+          {result.relatedTopics.length > 0 ? (
+            <div
+              style={{
+                display: "flex",
+                gap: 6,
+                flexWrap: "wrap",
+                marginBottom: 10,
+              }}
+            >
+              {result.relatedTopics.map((topic) => (
+                <span
+                  key={topic}
+                  style={{
+                    padding: "4px 8px",
+                    borderRadius: 7,
+                    background: "#eff6ff",
+                    color: "#1d4ed8",
+                    fontSize: 11,
+                  }}
+                >
+                  同时涉及：{topic}
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           <div
             style={{
