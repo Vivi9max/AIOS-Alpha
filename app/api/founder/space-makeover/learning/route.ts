@@ -145,7 +145,9 @@ export async function GET(request: NextRequest) {
       success: true,
       code: "SPACE_MAKEOVER_LEARNING_STATE_LOADED",
       ...state,
-      automaticApproval: false,
+      automaticActivation: true,
+      humanApprovalRequiredForAutomaticActivation: false,
+      highRiskChangesRequireHumanConfirmation: true,
       externalSideEffectExecuted: false,
     });
   } catch (error) {
@@ -229,9 +231,15 @@ export async function POST(request: NextRequest) {
       code: "SPACE_MAKEOVER_LEARNING_GENERATED",
       generatedCount: result.generatedCount,
       addedCount: result.addedCount,
+      refreshedCount: result.refreshedCount,
       existingCount: result.existingCount,
+      autoActivatedCount: result.autoActivatedCount,
+      heldForReviewCount: result.heldForReviewCount,
+      observationCount: result.observationCount,
       sourceOrderCount: result.sourceOrderCount,
-      automaticApproval: false,
+      automaticActivation: true,
+      humanApprovalRequiredForAutomaticActivation: false,
+      highRiskChangesRequireHumanConfirmation: true,
       externalSideEffectExecuted: false,
     });
   } catch (error) {
