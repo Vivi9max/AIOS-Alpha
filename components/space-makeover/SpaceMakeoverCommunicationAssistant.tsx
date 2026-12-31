@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 type Props = {
   customerName: string;
@@ -11,11 +11,26 @@ type Props = {
   stage: string;
 };
 
+type Knowledge = {
+  id: string;
+  version: number;
+  kind:
+    | "CUSTOMER_PATTERN"
+    | "QUOTE_PATTERN"
+    | "DELIVERY_PATTERN"
+    | "INPUT_QUALITY";
+  title: string;
+  rule: string;
+  approvedAt: number;
+  useCount: number;
+};
+
 type Result = {
   category: string;
   risk: "normal" | "caution" | "professional";
   reply: string;
   internalNote: string;
+  knowledgeUsed: string[];
 };
 
 function includesAny(value: string, words: string[]) {
@@ -26,9 +41,37 @@ function money(fen: number) {
   return `¥${(fen / 100).toFixed(2)}`;
 }
 
+function relevantKnowledge(
+  category: string,
+  knowledge: Knowledge[],
+): Knowledge[] {
+  let allowedKinds: Knowledge["kind"][] = [];
+
+  if (category === "报价与交易") {
+    allowedKinds = ["QUOTE_PATTERN"];
+  } else if (
+    category === "交付周期" ||
+    category === "方案效果与实施"
+  ) {
+    allowedKinds = ["DELIVERY_PATTERN"];
+  } else if (category === "资料与开始流程") {
+    allowedKinds = ["INPUT_QUALITY"];
+  } else if (
+    category === "家具与预算建议" ||
+    category === "需要进一步确认"
+  ) {
+    allowedKinds = ["CUSTOMER_PATTERN"];
+  }
+
+  return knowledge
+    .filter((item) => allowedKinds.includes(item.kind))
+    .slice(0, 3);
+}
+
 function buildReply(
   question: string,
   props: Props,
+  knowledge: Knowledge[],
 ): Result {
   const q = question.toLowerCase().replace(/\s+/g, "");
   const customer = props.customerName || "您好";
@@ -51,8 +94,10 @@ function buildReply(
     "结构安全",
   ];
 
+  let result: Omit<Result, "knowledgeUsed">;
+
   if (includesAny(q, safetyWords)) {
-    return {
+    result = {
       category: "专业安全事项",
       risk: "professional",
       reply:
@@ -63,9 +108,7 @@ function buildReply(
       internalNote:
         "不要给出拆改、水电、燃气、防水或结构安全结论。必要时建议客户先取得专业人员的现场意见。",
     };
-  }
-
-  if (
+  } else if (
     includesAny(q, [
       "多少钱",
       "价格",
@@ -79,7 +122,7 @@ function buildReply(
       "退款",
     ])
   ) {
-    return {
+    result = {
       category: "报价与交易",
       risk: "caution",
       reply:
@@ -90,9 +133,7 @@ function buildReply(
       internalNote:
         "不要自行承诺未确认的优惠、退款条件或付款渠道。以正式报价记录为准；收到款项后必须人工核实。",
     };
-  }
-
-  if (
+  } else if (
     includesAny(q, [
       "几天",
       "多久",
@@ -103,7 +144,7 @@ function buildReply(
       "进度",
     ])
   ) {
-    return {
+    result = {
       category: "交付周期",
       risk: "normal",
       reply:
@@ -111,11 +152,9 @@ function buildReply(
         "我们会先核对资料是否完整，再开始制作方案。如果照片、尺寸或需求信息不足，" +
         "会先向您补充确认，避免因为信息不准确影响最终交付。",
       internalNote:
-        "发送前核对已接受报价中的 deliveryDays 和 revisionCount，不要自行承诺更短时间或额外修改。",
+        "发送前核对已接受报价中的交付周期和修改次数，不要自行承诺更短时间或额外修改。",
     };
-  }
-
-  if (
+  } else if (
     includesAny(q, [
       "家具",
       "尺寸",
@@ -128,7 +167,7 @@ function buildReply(
       "推荐",
     ])
   ) {
-    return {
+    result = {
       category: "家具与预算建议",
       risk: "caution",
       reply:
@@ -139,9 +178,7 @@ function buildReply(
       internalNote:
         "家具尺寸应结合客户实际测量数据。没有准确尺寸时，明确标注为初步建议，不保证商品适配。",
     };
-  }
-
-  if (
+  } else if (
     includesAny(q, [
       "效果",
       "保证",
@@ -153,7 +190,7 @@ function buildReply(
       "装修公司",
     ])
   ) {
-    return {
+    result = {
       category: "方案效果与实施",
       risk: "caution",
       reply:
@@ -164,9 +201,7 @@ function buildReply(
       internalNote:
         "不得承诺效果图与完工实景完全一致，不得将概念图描述为真实施工案例。",
     };
-  }
-
-  if (
+  } else if (
     includesAny(q, [
       "需要什么",
       "怎么开始",
@@ -177,7 +212,7 @@ function buildReply(
       "怎么做",
     ])
   ) {
-    return {
+    result = {
       category: "资料与开始流程",
       risk: "normal",
       reply:
@@ -188,18 +223,40 @@ function buildReply(
       internalNote:
         "优先补齐空间照片、尺寸、预算和改造目标。提醒客户不要发送身份证号、银行卡号或无关隐私资料。",
     };
+  } else {
+    result = {
+      category: "需要进一步确认",
+      risk: "caution",
+      reply:
+        `${customer}，谢谢您的说明。为了避免给您不准确的建议，` +
+        "我想先确认一下：您目前最希望解决的是空间布局、收纳、家具搭配、预算控制，" +
+        "还是涉及现场施工的具体问题？您可以补充一张相关空间照片或简单描述，" +
+        "我们确认后再给您更准确的答复。",
+      internalNote:
+        "未匹配到明确问题类型。不要猜测客户意图，不要编造专业结论；先澄清问题。",
+    };
   }
 
+  const applied = relevantKnowledge(
+    result.category,
+    knowledge,
+  );
+
+  const knowledgeNote = applied.length > 0
+    ? applied
+        .map(
+          (item) =>
+            `已采用批准知识 v${item.version}「${item.title}」：${item.rule}`,
+        )
+        .join("\n")
+    : "";
+
   return {
-    category: "需要进一步确认",
-    risk: "caution",
-    reply:
-      `${customer}，谢谢您的说明。为了避免给您不准确的建议，` +
-      "我想先确认一下：您目前最希望解决的是空间布局、收纳、家具搭配、预算控制，" +
-      "还是涉及现场施工的具体问题？您可以补充一张相关空间照片或简单描述，" +
-      "我们确认后再给您更准确的答复。",
-    internalNote:
-      "未匹配到明确问题类型。不要猜测客户意图，不要编造专业结论；先澄清问题。",
+    ...result,
+    internalNote: knowledgeNote
+      ? `${result.internalNote}\n\n【已批准知识参考】\n${knowledgeNote}`
+      : result.internalNote,
+    knowledgeUsed: applied.map((item) => item.id),
   };
 }
 
@@ -208,12 +265,69 @@ export default function SpaceMakeoverCommunicationAssistant(
 ) {
   const [question, setQuestion] = useState("");
   const [copied, setCopied] = useState(false);
+  const [knowledge, setKnowledge] = useState<Knowledge[]>([]);
+  const [knowledgeReady, setKnowledgeReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadKnowledge() {
+      try {
+        const response = await fetch(
+          "/api/founder/space-makeover/learning",
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+          },
+        );
+
+        if (!response.ok) {
+          throw new Error("LEARNING_STATE_LOAD_FAILED");
+        }
+
+        const data = await response.json();
+
+        if (
+          active &&
+          data.success === true &&
+          Array.isArray(data.knowledge)
+        ) {
+          setKnowledge(
+            data.knowledge.filter(
+              (item: Knowledge) =>
+                item &&
+                typeof item.id === "string" &&
+                typeof item.rule === "string" &&
+                typeof item.title === "string" &&
+                item.revokedAt === null,
+            ),
+          );
+        }
+      } catch {
+        if (active) {
+          setKnowledge([]);
+        }
+      } finally {
+        if (active) {
+          setKnowledgeReady(true);
+        }
+      }
+    }
+
+    void loadKnowledge();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const result = useMemo(
-    () => question.trim()
-      ? buildReply(question, props)
-      : null,
-    [question, props],
+    () =>
+      question.trim()
+        ? buildReply(question, props, knowledge)
+        : null,
+    [question, props, knowledge],
   );
 
   async function copyReply() {
@@ -222,6 +336,23 @@ export default function SpaceMakeoverCommunicationAssistant(
     try {
       await navigator.clipboard.writeText(result.reply);
       setCopied(true);
+
+      for (const knowledgeId of result.knowledgeUsed) {
+        void fetch(
+          `/api/founder/space-makeover/learning/${encodeURIComponent(knowledgeId)}`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              mode: "use",
+            }),
+          },
+        ).catch(() => undefined);
+      }
+
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
@@ -386,6 +517,19 @@ export default function SpaceMakeoverCommunicationAssistant(
             {result.internalNote}
           </div>
 
+          {result.knowledgeUsed.length > 0 ? (
+            <p
+              style={{
+                margin: "8px 0 0",
+                color: "#166534",
+                fontSize: 11,
+              }}
+            >
+              已参考 {result.knowledgeUsed.length} 条人工批准知识。
+              复制回复后记录为一次知识使用。
+            </p>
+          ) : null}
+
           <button
             type="button"
             onClick={() => void copyReply()}
@@ -413,7 +557,9 @@ export default function SpaceMakeoverCommunicationAssistant(
             fontSize: 12,
           }}
         >
-          输入客户问题后，系统会自动整理回复建议。
+          {knowledgeReady
+            ? "输入客户问题后，系统会自动整理回复建议。"
+            : "正在读取已批准的业务知识…"}
         </p>
       )}
 
@@ -427,6 +573,7 @@ export default function SpaceMakeoverCommunicationAssistant(
       >
         回复为辅助草稿，发送前请核对客户实际情况和已确认报价。
         涉及结构、燃气、水电、防水及施工安全的问题，不作远程专业判断。
+        系统不会自动发送客户消息。
       </p>
     </section>
   );
