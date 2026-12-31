@@ -24,6 +24,8 @@ type Knowledge = {
   rule: string;
   approvedAt: number;
   useCount: number;
+  activation?: "automatic" | "manual";
+  activationReason?: string;
 };
 
 type LearningCandidate = {
@@ -58,6 +60,17 @@ type LearningCandidate = {
   reviewNote: string;
 };
 
+type LearningGenerationResult = {
+  generatedCount: number;
+  addedCount: number;
+  refreshedCount: number;
+  existingCount: number;
+  autoActivatedCount: number;
+  heldForReviewCount: number;
+  observationCount: number;
+  sourceOrderCount: number;
+};
+
 type Result = {
   category: string;
   relatedTopics: string[];
@@ -89,6 +102,109 @@ function getFounderHeaders(): Record<string, string> {
   return accessKey
     ? { "x-aios-founder-key": accessKey }
     : {};
+}
+
+async function requestLearningGeneration(): Promise<LearningGenerationResult> {
+  const headers: Record<string, string> = {
+    ...getFounderHeaders(),
+    "Content-Type": "application/json",
+  };
+
+  if (!headers["x-aios-founder-key"]) {
+    throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+  }
+
+  const response = await fetch(
+    "/api/founder/space-makeover/learning",
+    {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers,
+      body: JSON.stringify({
+        mode: "generate",
+      }),
+    },
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || data.success !== true) {
+    throw new Error(
+      typeof data.code === "string"
+        ? data.code
+        : `LEARNING_GENERATION_FAILED_HTTP_${response.status}`,
+    );
+  }
+
+  return {
+    generatedCount: Number(data.generatedCount) || 0,
+    addedCount: Number(data.addedCount) || 0,
+    refreshedCount: Number(data.refreshedCount) || 0,
+    existingCount: Number(data.existingCount) || 0,
+    autoActivatedCount:
+      Number(data.autoActivatedCount) || 0,
+    heldForReviewCount:
+      Number(data.heldForReviewCount) || 0,
+    observationCount:
+      Number(data.observationCount) || 0,
+    sourceOrderCount:
+      Number(data.sourceOrderCount) || 0,
+  };
+}
+
+async function requestLearningState() {
+  const headers = getFounderHeaders();
+
+  if (!headers["x-aios-founder-key"]) {
+    throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+  }
+
+  const response = await fetch(
+    "/api/founder/space-makeover/learning",
+    {
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+      headers,
+    },
+  );
+
+  const data = await response.json();
+
+  if (!response.ok || data.success !== true) {
+    throw new Error(
+      typeof data.code === "string"
+        ? data.code
+        : `LEARNING_STATE_LOAD_FAILED_HTTP_${response.status}`,
+    );
+  }
+
+  if (
+    !Array.isArray(data.knowledge) ||
+    !Array.isArray(data.candidates)
+  ) {
+    throw new Error("LEARNING_STATE_INVALID");
+  }
+
+  return {
+    knowledge: data.knowledge.filter(
+      (item: Knowledge) =>
+        item &&
+        typeof item.id === "string" &&
+        typeof item.rule === "string" &&
+        typeof item.title === "string" &&
+        item.revokedAt === null,
+    ) as Knowledge[],
+    candidates: data.candidates.filter(
+      (item: LearningCandidate) =>
+        item &&
+        typeof item.id === "string" &&
+        typeof item.title === "string" &&
+        typeof item.summary === "string" &&
+        typeof item.recommendation === "string",
+    ) as LearningCandidate[],
+  };
 }
 
 function includesAny(value: string, words: string[]) {
@@ -438,7 +554,7 @@ function buildReply(
     ? applied
         .map(
           (item) =>
-            `已采用批准知识 v${item.version}「${item.title}」：${item.rule}`,
+            `已采用${item.activation === "automatic" ? "自动学习" : "人工批准"}知识 v${item.version}「${item.title}」：${item.rule}`,
         )
         .join("\n")
     : "";
@@ -446,7 +562,7 @@ function buildReply(
   return {
     ...result,
     internalNote: knowledgeNote
-      ? `${result.internalNote}\n\n【已批准知识参考】\n${knowledgeNote}`
+      ? `${result.internalNote}\n\n【已启用知识参考】\n${knowledgeNote}`
       : result.internalNote,
     knowledgeUsed: applied.map((item) => item.id),
   };
@@ -485,100 +601,73 @@ export default function SpaceMakeoverCommunicationAssistant(
   const [candidateReady, setCandidateReady] = useState(false);
 
   async function loadLearningState() {
-    const headers = getFounderHeaders();
+    const state = await requestLearningState();
 
-    if (!headers["x-aios-founder-key"]) {
-      throw new Error("FOUNDER_ACCESS_KEY_MISSING");
-    }
-
-    const response = await fetch(
-      "/api/founder/space-makeover/learning",
-      {
-        method: "GET",
-        cache: "no-store",
-        credentials: "same-origin",
-        headers,
-      },
-    );
-
-    const data = await response.json();
-
-    if (!response.ok || data.success !== true) {
-      throw new Error(
-        typeof data.code === "string"
-          ? data.code
-          : `LEARNING_STATE_LOAD_FAILED_HTTP_${response.status}`,
-      );
-    }
-
-    if (
-      !Array.isArray(data.knowledge) ||
-      !Array.isArray(data.candidates)
-    ) {
-      throw new Error("LEARNING_STATE_INVALID");
-    }
-
-    setKnowledge(
-      data.knowledge.filter(
-        (item: Knowledge) =>
-          item &&
-          typeof item.id === "string" &&
-          typeof item.rule === "string" &&
-          typeof item.title === "string" &&
-          item.revokedAt === null,
-      ),
-    );
-
-    setCandidates(
-      data.candidates.filter(
-        (item: LearningCandidate) =>
-          item &&
-          typeof item.id === "string" &&
-          typeof item.title === "string" &&
-          typeof item.summary === "string" &&
-          typeof item.recommendation === "string",
-      ),
-    );
-
+    setKnowledge(state.knowledge);
+    setCandidates(state.candidates);
     setKnowledgeError("");
     setLearningError("");
     setCandidateReady(true);
   }
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadInitialState() {
-      try {
-        await loadLearningState();
-      } catch (error) {
-        if (active) {
-          setKnowledge([]);
-          setCandidates([]);
-          setKnowledgeError(
-            error instanceof Error
-              ? error.message
-              : "LEARNING_STATE_LOAD_FAILED",
-          );
-          setLearningError(
-            error instanceof Error
-              ? error.message
-              : "LEARNING_STATE_LOAD_FAILED",
-          );
-        }
-      } finally {
-        if (active) {
-          setKnowledgeReady(true);
-          setCandidateReady(true);
-        }
-      }
+  async function generateLearning(showMessage = true) {
+    if (generating) {
+      return;
     }
 
-    void loadInitialState();
+    setGenerating(true);
+    setLearningError("");
 
-    return () => {
-      active = false;
-    };
+    if (showMessage) {
+      setLearningMessage("");
+    }
+
+    try {
+      const result = await requestLearningGeneration();
+
+      if (showMessage) {
+        setLearningMessage(
+          `分析完成：识别 ${result.generatedCount} 项，新增 ${result.addedCount} 项，更新观察 ${result.refreshedCount} 项，自动启用 ${result.autoActivatedCount} 项；观察中 ${result.observationCount} 项，来源订单 ${result.sourceOrderCount} 笔。`,
+        );
+      }
+
+      await loadLearningState();
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "LEARNING_GENERATION_FAILED";
+
+      setLearningError(message);
+
+      if (showMessage) {
+        setLearningMessage("自动学习暂未完成，系统保留现有知识，不会使用临时数据代替持久化数据。");
+      }
+
+      // 自动学习失败时仍尝试读取已存在的持久化知识。
+      try {
+        await loadLearningState();
+      } catch (loadError) {
+        setKnowledge([]);
+        setCandidates([]);
+        setKnowledgeError(
+          loadError instanceof Error
+            ? loadError.message
+            : "LEARNING_STATE_LOAD_FAILED",
+        );
+      }
+    } finally {
+      setGenerating(false);
+      setKnowledgeReady(true);
+      setCandidateReady(true);
+    }
+  }
+
+  useEffect(() => {
+    // 打开沟通助手时自动执行学习周期，无需人工点击。
+    void generateLearning(true);
+    // 仅在组件首次加载时执行一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const result = useMemo(
@@ -589,88 +678,10 @@ export default function SpaceMakeoverCommunicationAssistant(
     [question, props, knowledge],
   );
 
-  async function generateLearning() {
-    if (generating) return;
-
-    setGenerating(true);
-    setLearningMessage("");
-    setLearningError("");
-
-    try {
-      const headers: Record<string, string> = {
-        ...getFounderHeaders(),
-        "Content-Type": "application/json",
-      };
-
-      if (!headers["x-aios-founder-key"]) {
-        throw new Error("FOUNDER_ACCESS_KEY_MISSING");
-      }
-
-      const response = await fetch(
-        "/api/founder/space-makeover/learning",
-        {
-          method: "POST",
-          credentials: "same-origin",
-          cache: "no-store",
-          headers,
-          body: JSON.stringify({
-            mode: "generate",
-          }),
-        },
-      );
-
-      const data = await response.json();
-
-      if (!response.ok || data.success !== true) {
-        throw new Error(
-          typeof data.code === "string"
-            ? data.code
-            : typeof data.message === "string"
-              ? data.message
-              : `LEARNING_GENERATION_FAILED_HTTP_${response.status}`,
-        );
-      }
-
-      const generatedCount =
-        typeof data.generatedCount === "number"
-          ? data.generatedCount
-          : 0;
-
-      const addedCount =
-        typeof data.addedCount === "number"
-          ? data.addedCount
-          : 0;
-
-      const existingCount =
-        typeof data.existingCount === "number"
-          ? data.existingCount
-          : 0;
-
-      const sourceOrderCount =
-        typeof data.sourceOrderCount === "number"
-          ? data.sourceOrderCount
-          : 0;
-
-      setLearningMessage(
-        `分析完成：识别候选 ${generatedCount} 条，新增 ${addedCount} 条，已存在 ${existingCount} 条；分析来源订单 ${sourceOrderCount} 笔。`,
-      );
-
-      await loadLearningState();
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "LEARNING_GENERATION_FAILED";
-
-      setLearningError(message);
-      setLearningMessage("学习候选生成或刷新失败，请检查错误信息。");
-    } finally {
-      setGenerating(false);
-    }
-  }
-
   async function copyReply() {
-    if (!result) return;
+    if (!result) {
+      return;
+    }
 
     try {
       await navigator.clipboard.writeText(result.reply);
@@ -721,6 +732,10 @@ export default function SpaceMakeoverCommunicationAssistant(
     (item) => item.status === "pending",
   );
 
+  const automaticKnowledgeCount = knowledge.filter(
+    (item) => item.activation === "automatic",
+  ).length;
+
   return (
     <section
       style={{
@@ -757,7 +772,7 @@ export default function SpaceMakeoverCommunicationAssistant(
             color: "#64748b",
           }}
         >
-          粘贴客户的问题，生成可复制的回复，并提示需要注意的专业边界。
+          自动整理客户问题、生成回复建议，并从业务记录中持续提取可复用经验。
         </p>
       </div>
 
@@ -788,10 +803,10 @@ export default function SpaceMakeoverCommunicationAssistant(
         }}
       >
         {!knowledgeReady
-          ? "正在读取已批准的业务知识…"
+          ? "Agent 正在自动分析业务记录并读取知识…"
           : knowledgeError
             ? `学习知识未加载，当前使用基础规则：${knowledgeError}`
-            : `已加载 ${knowledge.length} 条有效批准知识`}
+            : `已加载 ${knowledge.length} 条有效知识，其中自动学习 ${automaticKnowledgeCount} 条`}
       </div>
 
       <div
@@ -810,7 +825,7 @@ export default function SpaceMakeoverCommunicationAssistant(
             marginBottom: 5,
           }}
         >
-          业务经验学习
+          业务经验自动学习
         </div>
 
         <p
@@ -821,23 +836,22 @@ export default function SpaceMakeoverCommunicationAssistant(
             color: "#64748b",
           }}
         >
-          从已有订单、报价和交付归档中提取统计经验，形成待审核候选。
-          系统不会自动批准知识，也不会自动改变正式业务规则。
+          Agent 自动分析订单、报价和交付归档。低风险经验达到可信条件后自动启用；样本不足的经验继续观察，不需要逐条人工审核。价格、付款、客户承诺和专业安全规则不会自动修改。
         </p>
 
         <button
           type="button"
-          onClick={() => void generateLearning()}
+          onClick={() => void generateLearning(true)}
           disabled={generating || !knowledgeReady}
           style={{
             width: "100%",
-            minHeight: 43,
-            border: 0,
+            minHeight: 39,
+            border: "1px solid #cbd5e1",
             borderRadius: 8,
-            background: "#0f172a",
-            color: "#ffffff",
-            fontSize: 13,
-            fontWeight: 700,
+            background: "#ffffff",
+            color: "#334155",
+            fontSize: 12,
+            fontWeight: 650,
             cursor:
               generating || !knowledgeReady
                 ? "wait"
@@ -849,8 +863,8 @@ export default function SpaceMakeoverCommunicationAssistant(
           }}
         >
           {generating
-            ? "正在分析业务记录…"
-            : "从业务记录生成学习候选"}
+            ? "Agent 正在分析业务记录…"
+            : "重新分析业务记录"}
         </button>
 
         {learningMessage ? (
@@ -878,7 +892,7 @@ export default function SpaceMakeoverCommunicationAssistant(
               overflowWrap: "anywhere",
             }}
           >
-            错误：{learningError}
+            自动学习暂不可用：{learningError}
           </p>
         ) : null}
 
@@ -888,16 +902,19 @@ export default function SpaceMakeoverCommunicationAssistant(
             display: "flex",
             justifyContent: "space-between",
             gap: 8,
+            flexWrap: "wrap",
             fontSize: 11,
             color: "#64748b",
           }}
         >
           <span>
             {candidateReady
-              ? `待审核候选：${pendingCandidates.length} 条`
-              : "正在读取候选…"}
+              ? `自动观察中：${pendingCandidates.length} 项`
+              : "正在读取观察记录…"}
           </span>
-          <span>已批准知识：{knowledge.length} 条</span>
+          <span>
+            已启用知识：{knowledge.length} 项
+          </span>
         </div>
 
         {pendingCandidates.length > 0 ? (
@@ -930,13 +947,13 @@ export default function SpaceMakeoverCommunicationAssistant(
                     style={{
                       padding: "3px 7px",
                       borderRadius: 6,
-                      background: "#fff7ed",
-                      color: "#9a3412",
+                      background: "#eff6ff",
+                      color: "#1d4ed8",
                       fontSize: 10,
                       fontWeight: 700,
                     }}
                   >
-                    待人工审核
+                    自动观察中
                   </span>
                 </div>
 
@@ -959,8 +976,21 @@ export default function SpaceMakeoverCommunicationAssistant(
                     color: "#475569",
                   }}
                 >
-                  建议：{item.recommendation}
+                  学习方向：{item.recommendation}
                 </p>
+
+                {item.reviewNote ? (
+                  <p
+                    style={{
+                      margin: "0 0 7px",
+                      fontSize: 11,
+                      lineHeight: 1.6,
+                      color: "#92400e",
+                    }}
+                  >
+                    系统提示：{item.reviewNote}
+                  </p>
+                ) : null}
 
                 <div
                   style={{
@@ -985,7 +1015,7 @@ export default function SpaceMakeoverCommunicationAssistant(
               color: "#64748b",
             }}
           >
-            当前没有待审核候选。样本数量不足或尚未达到候选生成条件时，系统不会强行生成经验。
+            当前没有待观察候选。达到条件的低风险知识会自动启用；不符合条件的经验不会被强行提升。
           </p>
         ) : null}
       </div>
@@ -1115,8 +1145,8 @@ export default function SpaceMakeoverCommunicationAssistant(
                 fontSize: 11,
               }}
             >
-              已参考 {result.knowledgeUsed.length} 条人工批准知识。
-              复制回复后记录为一次知识使用。
+              已参考 {result.knowledgeUsed.length} 条有效知识。
+              复制回复后自动记录知识使用次数。
             </p>
           ) : null}
 
@@ -1161,7 +1191,7 @@ export default function SpaceMakeoverCommunicationAssistant(
       >
         回复为辅助草稿，发送前请核对客户实际情况和已确认报价。
         涉及结构、燃气、水电、防水及施工安全的问题，不作远程专业判断。
-        系统不会自动发送客户消息。学习候选必须经过人工审核，不会自动成为正式知识。
+        系统不会自动发送客户消息。自动学习仅启用低风险内部参考知识，不会自动修改交易或专业安全规则。
       </p>
     </section>
   );
