@@ -19,6 +19,7 @@ type Knowledge = {
     | "CUSTOMER_PATTERN"
     | "QUOTE_PATTERN"
     | "DELIVERY_PATTERN"
+    | "DELIVERY_OUTCOME"
     | "INPUT_QUALITY";
   title: string;
   rule: string;
@@ -34,6 +35,7 @@ type LearningCandidate = {
     | "CUSTOMER_PATTERN"
     | "QUOTE_PATTERN"
     | "DELIVERY_PATTERN"
+    | "DELIVERY_OUTCOME"
     | "INPUT_QUALITY";
   title: string;
   summary: string;
@@ -54,6 +56,11 @@ type LearningCandidate = {
     missingBudgetCount: number;
     missingStyleCount: number;
     archivedDeliveryCount: number;
+    closeoutCount?: number;
+    customerAcceptedCount?: number;
+    customerAcceptanceRate?: number;
+    averageActualCostFen?: number | null;
+    averageProductionMinutes?: number | null;
   };
   createdAt: number;
   reviewedAt: number | null;
@@ -142,8 +149,7 @@ async function requestLearningGeneration(): Promise<LearningGenerationResult> {
     addedCount: Number(data.addedCount) || 0,
     refreshedCount: Number(data.refreshedCount) || 0,
     existingCount: Number(data.existingCount) || 0,
-    autoActivatedCount:
-      Number(data.autoActivatedCount) || 0,
+    autoActivatedCount: 0,
     heldForReviewCount:
       Number(data.heldForReviewCount) || 0,
     observationCount:
@@ -194,7 +200,8 @@ async function requestLearningState() {
         typeof item.id === "string" &&
         typeof item.rule === "string" &&
         typeof item.title === "string" &&
-        item.revokedAt === null,
+        item.revokedAt === null &&
+        item.activation !== "automatic",
     ) as Knowledge[],
     candidates: data.candidates.filter(
       (item: LearningCandidate) =>
@@ -227,7 +234,10 @@ function relevantKnowledge(
     category === "交付周期" ||
     category === "方案效果与实施"
   ) {
-    allowedKinds = ["DELIVERY_PATTERN"];
+    allowedKinds = [
+      "DELIVERY_PATTERN",
+      "DELIVERY_OUTCOME",
+    ];
   } else if (category === "资料与开始流程") {
     allowedKinds = ["INPUT_QUALITY"];
   } else if (
@@ -554,7 +564,7 @@ function buildReply(
     ? applied
         .map(
           (item) =>
-            `已采用${item.activation === "automatic" ? "自动学习" : "人工批准"}知识 v${item.version}「${item.title}」：${item.rule}`,
+            `已采用人工批准知识 v${item.version}「${item.title}」：${item.rule}`,
         )
         .join("\n")
     : "";
@@ -599,6 +609,7 @@ export default function SpaceMakeoverCommunicationAssistant(
   const [learningMessage, setLearningMessage] = useState("");
   const [learningError, setLearningError] = useState("");
   const [candidateReady, setCandidateReady] = useState(false);
+  const [reviewingId, setReviewingId] = useState("");
 
   async function loadLearningState() {
     const state = await requestLearningState();
@@ -608,6 +619,79 @@ export default function SpaceMakeoverCommunicationAssistant(
     setKnowledgeError("");
     setLearningError("");
     setCandidateReady(true);
+  }
+
+  async function reviewLearningItem(
+    id: string,
+    mode: "approve" | "reject" | "revoke",
+  ) {
+    if (reviewingId) {
+      return;
+    }
+
+    const reviewNote =
+      mode === "approve"
+        ? "Founder 人工审核批准。"
+        : mode === "reject"
+          ? "Founder 暂不纳入正式知识。"
+          : "Founder 人工撤销，停止后续引用。";
+
+    setReviewingId(id);
+    setLearningError("");
+    setLearningMessage("");
+
+    try {
+      const headers: Record<string, string> = {
+        ...getFounderHeaders(),
+        "Content-Type": "application/json",
+      };
+
+      if (!headers["x-aios-founder-key"]) {
+        throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+      }
+
+      const response = await fetch(
+        `/api/founder/space-makeover/learning/${encodeURIComponent(id)}`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers,
+          body: JSON.stringify({
+            mode,
+            reviewNote,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          typeof data.code === "string"
+            ? data.code
+            : `LEARNING_REVIEW_FAILED_HTTP_${response.status}`,
+        );
+      }
+
+      await loadLearningState();
+
+      setLearningMessage(
+        mode === "approve"
+          ? "已人工批准：该知识现在可以作为内部参考。"
+          : mode === "reject"
+            ? "已拒绝：该候选不会进入正式知识库。"
+            : "已撤销：该知识已停止被助手引用。",
+      );
+    } catch (error) {
+      setLearningError(
+        error instanceof Error
+          ? error.message
+          : "LEARNING_REVIEW_FAILED",
+      );
+    } finally {
+      setReviewingId("");
+    }
   }
 
   async function generateLearning(showMessage = true) {
@@ -627,7 +711,7 @@ export default function SpaceMakeoverCommunicationAssistant(
 
       if (showMessage) {
         setLearningMessage(
-          `分析完成：识别 ${result.generatedCount} 项，新增 ${result.addedCount} 项，更新观察 ${result.refreshedCount} 项，自动启用 ${result.autoActivatedCount} 项；观察中 ${result.observationCount} 项，来源订单 ${result.sourceOrderCount} 笔。`,
+          `分析完成：识别 ${result.generatedCount} 项，新增 ${result.addedCount} 项，更新观察 ${result.refreshedCount} 项；待人工审核 ${result.observationCount} 项，来源订单 ${result.sourceOrderCount} 笔。`,
         );
       }
 
@@ -641,10 +725,11 @@ export default function SpaceMakeoverCommunicationAssistant(
       setLearningError(message);
 
       if (showMessage) {
-        setLearningMessage("自动学习暂未完成，系统保留现有知识，不会使用临时数据代替持久化数据。");
+        setLearningMessage(
+          "自动学习暂未完成，系统保留现有知识，不会使用临时数据代替持久化数据。",
+        );
       }
 
-      // 自动学习失败时仍尝试读取已存在的持久化知识。
       try {
         await loadLearningState();
       } catch (loadError) {
@@ -664,7 +749,7 @@ export default function SpaceMakeoverCommunicationAssistant(
   }
 
   useEffect(() => {
-    // 打开沟通助手时自动执行学习周期，无需人工点击。
+    // 页面打开时自动分析业务记录，但只生成待审核候选。
     void generateLearning(true);
     // 仅在组件首次加载时执行一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -731,10 +816,6 @@ export default function SpaceMakeoverCommunicationAssistant(
   const pendingCandidates = candidates.filter(
     (item) => item.status === "pending",
   );
-
-  const automaticKnowledgeCount = knowledge.filter(
-    (item) => item.activation === "automatic",
-  ).length;
 
   return (
     <section
@@ -806,7 +887,7 @@ export default function SpaceMakeoverCommunicationAssistant(
           ? "Agent 正在自动分析业务记录并读取知识…"
           : knowledgeError
             ? `学习知识未加载，当前使用基础规则：${knowledgeError}`
-            : `已加载 ${knowledge.length} 条有效知识，其中自动学习 ${automaticKnowledgeCount} 条`}
+            : `已加载 ${knowledge.length} 条人工批准的有效知识`}
       </div>
 
       <div
@@ -836,7 +917,7 @@ export default function SpaceMakeoverCommunicationAssistant(
             color: "#64748b",
           }}
         >
-          Agent 自动分析订单、报价和交付归档。低风险经验达到可信条件后自动启用；样本不足的经验继续观察，不需要逐条人工审核。价格、付款、客户承诺和专业安全规则不会自动修改。
+          Agent 自动分析订单、报价和交付归档，只生成待审核经验。所有经验必须经过 Founder 人工批准才能进入正式知识库；拒绝或撤销后均不会被助手引用。系统不会自动修改报价、付款、客户承诺或专业安全规则。
         </p>
 
         <button
@@ -909,9 +990,10 @@ export default function SpaceMakeoverCommunicationAssistant(
         >
           <span>
             {candidateReady
-              ? `自动观察中：${pendingCandidates.length} 项`
-              : "正在读取观察记录…"}
+              ? `待人工审核：${pendingCandidates.length} 项`
+              : "正在读取学习记录…"}
           </span>
+
           <span>
             已启用知识：{knowledge.length} 项
           </span>
@@ -953,7 +1035,7 @@ export default function SpaceMakeoverCommunicationAssistant(
                       fontWeight: 700,
                     }}
                   >
-                    自动观察中
+                    待人工审核
                   </span>
                 </div>
 
@@ -1003,6 +1085,61 @@ export default function SpaceMakeoverCommunicationAssistant(
                   {" · "}
                   创建时间：{formatDate(item.createdAt)}
                 </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    marginTop: 11,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={reviewingId !== ""}
+                    onClick={() =>
+                      void reviewLearningItem(item.id, "approve")
+                    }
+                    style={{
+                      flex: "1 1 120px",
+                      minHeight: 38,
+                      border: 0,
+                      borderRadius: 7,
+                      background: "#166534",
+                      color: "#ffffff",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      opacity: reviewingId ? 0.6 : 1,
+                    }}
+                  >
+                    {reviewingId === item.id
+                      ? "正在处理…"
+                      : "人工批准并启用"}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={reviewingId !== ""}
+                    onClick={() =>
+                      void reviewLearningItem(item.id, "reject")
+                    }
+                    style={{
+                      flex: "1 1 100px",
+                      minHeight: 38,
+                      border: "1px solid #cbd5e1",
+                      borderRadius: 7,
+                      background: "#ffffff",
+                      color: "#475569",
+                      fontSize: 12,
+                      fontWeight: 650,
+                      cursor: "pointer",
+                      opacity: reviewingId ? 0.6 : 1,
+                    }}
+                  >
+                    暂不纳入
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1015,8 +1152,99 @@ export default function SpaceMakeoverCommunicationAssistant(
               color: "#64748b",
             }}
           >
-            当前没有待观察候选。达到条件的低风险知识会自动启用；不符合条件的经验不会被强行提升。
+            当前没有待审核候选。系统只自动分析和观察，不会自行批准任何经验。
           </p>
+        ) : null}
+
+        {knowledge.length > 0 ? (
+          <div
+            style={{
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: "1px solid #e2e8f0",
+            }}
+          >
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 700,
+                marginBottom: 8,
+              }}
+            >
+              已批准的正式知识
+            </div>
+
+            {knowledge.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  marginTop: 8,
+                  padding: 10,
+                  border: "1px solid #e2e8f0",
+                  borderRadius: 8,
+                  background: "#ffffff",
+                }}
+              >
+                <strong style={{ fontSize: 12 }}>
+                  {item.title}
+                </strong>
+
+                <p
+                  style={{
+                    margin: "6px 0",
+                    fontSize: 11,
+                    lineHeight: 1.7,
+                    color: "#475569",
+                  }}
+                >
+                  {item.rule}
+                </p>
+
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 10,
+                      color: "#64748b",
+                    }}
+                  >
+                    v{item.version} · 已引用 {item.useCount} 次
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={reviewingId !== ""}
+                    onClick={() =>
+                      void reviewLearningItem(item.id, "revoke")
+                    }
+                    style={{
+                      minHeight: 34,
+                      padding: "0 11px",
+                      border: "1px solid #fecaca",
+                      borderRadius: 7,
+                      background: "#fff7f7",
+                      color: "#b91c1c",
+                      fontSize: 11,
+                      fontWeight: 650,
+                      cursor: "pointer",
+                      opacity: reviewingId ? 0.6 : 1,
+                    }}
+                  >
+                    {reviewingId === item.id
+                      ? "正在处理…"
+                      : "撤销知识"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         ) : null}
       </div>
 
@@ -1191,7 +1419,7 @@ export default function SpaceMakeoverCommunicationAssistant(
       >
         回复为辅助草稿，发送前请核对客户实际情况和已确认报价。
         涉及结构、燃气、水电、防水及施工安全的问题，不作远程专业判断。
-        系统不会自动发送客户消息。自动学习仅启用低风险内部参考知识，不会自动修改交易或专业安全规则。
+        系统不会自动发送客户消息。自动学习只生成观察候选；所有正式知识必须经过人工批准，撤销后立即停止引用。不会自动修改交易或专业安全规则。
       </p>
     </section>
   );
