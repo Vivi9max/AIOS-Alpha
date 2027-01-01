@@ -13,15 +13,11 @@ import {
 
 import {
   getSpaceMakeoverDelivery,
-  saveSpaceMakeoverDelivery,
   type SpaceMakeoverDeliveryDocument,
 } from "@/lib/commercial/space-makeover-delivery-store";
 
-import {
-  assertSpaceMakeoverDesignAllowed,
-} from "@/lib/commercial/space-makeover-agent";
-
 const ASSET_KEY_PREFIX = "aios:media:asset:";
+const DELIVERY_KEY_PREFIX = "aios:founder:space-makeover:delivery:";
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
 const ALLOWED_IMAGE_TYPES = new Set([
@@ -38,9 +34,7 @@ export interface SpaceMakeoverImageAsset {
   url: string;
 }
 
-function getIdentity(
-  orderId: string,
-): {
+function getIdentity(orderId: string): {
   ownerUserId: string;
   projectId: string;
 } {
@@ -50,9 +44,7 @@ function getIdentity(
     );
 
   if (!match) {
-    throw new Error(
-      "SPACE_MAKEOVER_MEDIA_INVALID_ORDER_ID",
-    );
+    throw new Error("SPACE_MAKEOVER_MEDIA_INVALID_ORDER_ID");
   }
 
   const uuid = match[1].toLowerCase();
@@ -94,6 +86,11 @@ async function getOwnedAsset(
   return record;
 }
 
+/**
+ * Image intake is allowed before payment.
+ * This only creates a temporary upload authorization.
+ * It does not start design or authorize delivery.
+ */
 export async function createSpaceMakeoverImageUpload(
   orderId: string,
   input: {
@@ -103,17 +100,13 @@ export async function createSpaceMakeoverImageUpload(
 ) {
   const identity = getIdentity(orderId);
 
-  await assertSpaceMakeoverDesignAllowed(orderId);
-
   if (
     !ALLOWED_IMAGE_TYPES.has(input.mimeType) ||
     !Number.isSafeInteger(input.sizeBytes) ||
     input.sizeBytes <= 0 ||
     input.sizeBytes > MAX_IMAGE_BYTES
   ) {
-    throw new Error(
-      "SPACE_MAKEOVER_MEDIA_INVALID_IMAGE",
-    );
+    throw new Error("SPACE_MAKEOVER_MEDIA_INVALID_IMAGE");
   }
 
   return createPresignedMediaUpload({
@@ -124,32 +117,28 @@ export async function createSpaceMakeoverImageUpload(
   });
 }
 
+/**
+ * Attach a verified uploaded image to the current working document.
+ * This is an intake/reference operation, not formal design approval.
+ */
 export async function attachCompletedSpaceMakeoverImage(
   orderId: string,
   assetId: string,
 ): Promise<SpaceMakeoverDeliveryDocument> {
   const identity = getIdentity(orderId);
 
-  await assertSpaceMakeoverDesignAllowed(orderId);
-
-  const current = await getSpaceMakeoverDelivery(
-    orderId,
-  );
-
   if (!isAssetId(assetId)) {
-    throw new Error(
-      "SPACE_MAKEOVER_MEDIA_INVALID_ASSET_ID",
-    );
+    throw new Error("SPACE_MAKEOVER_MEDIA_INVALID_ASSET_ID");
   }
+
+  const current = await getSpaceMakeoverDelivery(orderId);
 
   if (current.imageReferences.includes(assetId)) {
     return current;
   }
 
   if (current.imageReferences.length >= 20) {
-    throw new Error(
-      "SPACE_MAKEOVER_MEDIA_IMAGE_LIMIT",
-    );
+    throw new Error("SPACE_MAKEOVER_MEDIA_IMAGE_LIMIT");
   }
 
   await completePresignedMediaUpload({
@@ -157,43 +146,39 @@ export async function attachCompletedSpaceMakeoverImage(
     assetId,
   });
 
-  // Retry CAS conflicts without overwriting another editor's changes.
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const latest = await getSpaceMakeoverDelivery(
-      orderId,
-    );
+    const latest = await getSpaceMakeoverDelivery(orderId);
 
     if (latest.imageReferences.includes(assetId)) {
       return latest;
     }
 
-    try {
-      return await saveSpaceMakeoverDelivery(
-        orderId,
-        latest.revision,
-        {
-          ...latest,
-          imageReferences: [
-            ...latest.imageReferences,
-            assetId,
-          ],
-        },
-      );
-    } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        error.message !==
-          "SPACE_MAKEOVER_DELIVERY_REVISION_CONFLICT" ||
-        attempt === 3
-      ) {
-        throw error;
-      }
+    if (latest.imageReferences.length >= 20) {
+      throw new Error("SPACE_MAKEOVER_MEDIA_IMAGE_LIMIT");
     }
+
+    const nextRevision = latest.revision + 1;
+    const document: SpaceMakeoverDeliveryDocument = {
+      ...latest,
+      revision: nextRevision,
+      version: nextRevision,
+      imageReferences: [...latest.imageReferences, assetId],
+      updatedAt: Date.now(),
+    };
+
+    const saved = await storage.compareAndSetRevision(
+      `${DELIVERY_KEY_PREFIX}${orderId}`,
+      latest.revision,
+      {
+        revision: nextRevision,
+        document,
+      },
+    );
+
+    if (saved) return document;
   }
 
-  throw new Error(
-    "SPACE_MAKEOVER_MEDIA_ATTACH_CONFLICT",
-  );
+  throw new Error("SPACE_MAKEOVER_MEDIA_ATTACH_CONFLICT");
 }
 
 export async function cancelSpaceMakeoverImageUpload(
@@ -206,25 +191,66 @@ export async function cancelSpaceMakeoverImageUpload(
   });
 }
 
+/**
+ * Remove an image from the current working document only.
+ * Never deletes the R2 object or archived delivery snapshots.
+ */
+export async function removeSpaceMakeoverImageReference(
+  orderId: string,
+  assetId: string,
+): Promise<SpaceMakeoverDeliveryDocument> {
+  const record = await getOwnedAsset(orderId, assetId);
+
+  if (!record) {
+    throw new Error("SPACE_MAKEOVER_MEDIA_ASSET_NOT_FOUND");
+  }
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const latest = await getSpaceMakeoverDelivery(orderId);
+
+    if (!latest.imageReferences.includes(assetId)) {
+      return latest;
+    }
+
+    const nextRevision = latest.revision + 1;
+
+    const document: SpaceMakeoverDeliveryDocument = {
+      ...latest,
+      revision: nextRevision,
+      version: nextRevision,
+      imageReferences: latest.imageReferences.filter(
+        (id) => id !== assetId,
+      ),
+      updatedAt: Date.now(),
+    };
+
+    const saved = await storage.compareAndSetRevision(
+      `${DELIVERY_KEY_PREFIX}${orderId}`,
+      latest.revision,
+      {
+        revision: nextRevision,
+        document,
+      },
+    );
+
+    if (saved) return document;
+  }
+
+  throw new Error("SPACE_MAKEOVER_MEDIA_REMOVE_CONFLICT");
+}
+
 export async function listSpaceMakeoverImageAssets(
   orderId: string,
 ): Promise<SpaceMakeoverImageAsset[]> {
   const identity = getIdentity(orderId);
 
-  const document = await getSpaceMakeoverDelivery(
-    orderId,
-  );
+  const document = await getSpaceMakeoverDelivery(orderId);
 
-  const ids = document.imageReferences.filter(
-    isAssetId,
-  );
+  const ids = document.imageReferences.filter(isAssetId);
 
   const assets = await Promise.all(
     ids.map(async (id) => {
-      const record = await getOwnedAsset(
-        orderId,
-        id,
-      );
+      const record = await getOwnedAsset(orderId, id);
 
       if (
         !record ||
@@ -255,20 +281,13 @@ export async function readSpaceMakeoverImageAsset(
   orderId: string,
   assetId: string,
 ) {
-  const record = await getOwnedAsset(
-    orderId,
-    assetId,
-  );
+  const record = await getOwnedAsset(orderId, assetId);
 
   if (!record) {
-    throw new Error(
-      "SPACE_MAKEOVER_MEDIA_ASSET_NOT_FOUND",
-    );
+    throw new Error("SPACE_MAKEOVER_MEDIA_ASSET_NOT_FOUND");
   }
 
-  const object = await readDurableMediaObject(
-    record.objectKey,
-  );
+  const object = await readDurableMediaObject(record.objectKey);
 
   return {
     body: object.body,
