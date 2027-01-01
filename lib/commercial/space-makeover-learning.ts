@@ -50,7 +50,6 @@ export interface SpaceMakeoverLearningMetrics {
   missingBudgetCount: number;
   missingStyleCount: number;
   archivedDeliveryCount: number;
-
   closeoutCount?: number;
   customerAcceptedCount?: number;
   customerAcceptanceRate?: number;
@@ -531,16 +530,8 @@ function aggregateDeliveryPattern(
 }
 
 /**
- * v0.11:
- * 从现有订单复盘记录中提取交付结果统计。
- *
- * 只读取结构化统计字段：
- * - actualCostFen
- * - productionMinutes
- * - customerAccepted
- *
- * 不读取或传播 customerFeedback 和 closeoutNotes。
- * 不将内部复盘数据写回订单或复盘存储。
+ * 从结构化交付复盘记录中提取统计。
+ * 不读取或传播客户原始反馈和内部复盘备注。
  */
 function aggregateDeliveryOutcome(
   snapshots: OrderSnapshot[],
@@ -682,115 +673,6 @@ function aggregateCustomerPattern(
   });
 }
 
-/**
- * 低风险自动启用门槛。
- *
- * 自动知识只用于内部检查、资料整理和辅助参考。
- * 不得修改报价、付款、退款、合同、客户承诺或专业安全规则。
- */
-function getAutomaticActivationReason(
-  candidate: SpaceMakeoverLearningCandidate,
-): string | null {
-  const metrics = candidate.metrics;
-
-  switch (candidate.kind) {
-    case "INPUT_QUALITY": {
-      const missingCount =
-        metrics.missingDimensionsCount +
-        metrics.missingBudgetCount +
-        metrics.missingStyleCount;
-
-      if (
-        metrics.sampleCount >= 5 &&
-        missingCount >= 3
-      ) {
-        return "至少5笔订单形成资料完整性样本，发现重复缺失项；仅用于资料检查和补充提问。";
-      }
-
-      return null;
-    }
-
-    case "QUOTE_PATTERN":
-      if (
-        metrics.sampleCount >= 5 &&
-        metrics.quoteRevisionRequests >= 2
-      ) {
-        return "至少5笔订单中出现重复报价修改情况；仅用于报价信息完整性检查，不自动接受或修改报价。";
-      }
-
-      return null;
-
-    case "DELIVERY_PATTERN":
-      if (
-        metrics.deliveredCount >= 3 &&
-        metrics.archivedDeliveryCount >= 3
-      ) {
-        return "至少3笔完成交付并形成归档记录；仅用于交付检查清单，不代表客户已验收。";
-      }
-
-      return null;
-
-    case "DELIVERY_OUTCOME":
-      if (
-        (metrics.closeoutCount ?? 0) >= 5 &&
-        (metrics.customerAcceptedCount ?? 0) >= 3
-      ) {
-        return "至少5笔真实订单形成交付复盘，其中至少3笔得到客户验收；仅启用内部交付质量检查建议，不涉及报价、付款或客户承诺。";
-      }
-
-      return null;
-
-    case "CUSTOMER_PATTERN":
-      if (
-        metrics.sampleCount >= 5 &&
-        metrics.deliveredCount >= 3 &&
-        metrics.fullyPaidOrderCount >= 3
-      ) {
-        return "至少5笔同类空间订单，其中3笔已完成交付且全额收款；仅启用案例整理参考，不直接复制设计或价格。";
-      }
-
-      return null;
-
-    default:
-      return null;
-  }
-}
-
-function createAutomaticKnowledge(
-  candidate: SpaceMakeoverLearningCandidate,
-  previousKnowledge: SpaceMakeoverApprovedKnowledge[],
-  reason: string,
-): SpaceMakeoverApprovedKnowledge {
-  const previousVersions = previousKnowledge.filter(
-    (item) => item.candidateId === candidate.id,
-  );
-
-  const version =
-    previousVersions.reduce(
-      (max, item) => Math.max(max, item.version),
-      0,
-    ) + 1;
-
-  const now = Date.now();
-
-  return {
-    id: `smk-${randomUUID()}`,
-    candidateId: candidate.id,
-    version,
-    kind: candidate.kind,
-    title: candidate.title,
-    rule: candidate.recommendation,
-    metrics: { ...candidate.metrics },
-    sourceCount: candidate.sources.length,
-    approvedAt: now,
-    revokedAt: null,
-    useCount: 0,
-    lastUsedAt: null,
-    activation: "automatic",
-    activationReason: reason,
-  };
-}
-
 function mergePendingCandidate(
   existing: SpaceMakeoverLearningCandidate,
   incoming: SpaceMakeoverLearningCandidate,
@@ -827,18 +709,15 @@ export async function generateSpaceMakeoverLearningCandidates() {
   let added = 0;
   let refreshed = 0;
   let existing = 0;
-  let autoActivated = 0;
   let heldForReview = 0;
 
   const state = await mutateState((current) => {
     added = 0;
     refreshed = 0;
     existing = 0;
-    autoActivated = 0;
     heldForReview = 0;
 
     const candidates = [...current.candidates];
-    const knowledge = [...current.knowledge];
 
     function prepareCandidate(
       candidate: SpaceMakeoverLearningCandidate,
@@ -854,42 +733,19 @@ export async function generateSpaceMakeoverLearningCandidates() {
 
         return {
           ...candidate,
+          status: "pending",
+          reviewedAt: null,
           reviewNote:
-            "此前同类知识曾被撤销。本次仅重新观察，不自动启用；需要重新评估后才能改变状态。",
+            "此前同类知识曾被撤销。本次仅重新观察，必须重新人工审核后才能启用。",
         };
       }
 
-      const reason =
-        getAutomaticActivationReason(candidate);
-
-      if (!reason) {
-        return candidate;
-      }
-
-      if (knowledge.length >= MAX_KNOWLEDGE) {
-        heldForReview += 1;
-
-        return {
-          ...candidate,
-          reviewNote:
-            "已达到知识存储安全上限，暂不自动启用。现有知识不会被覆盖。",
-        };
-      }
-
-      const approved = createAutomaticKnowledge(
-        candidate,
-        knowledge,
-        reason,
-      );
-
-      knowledge.push(approved);
-      autoActivated += 1;
-
+      // 自动学习只生成候选，绝不批准或创建正式知识。
       return {
         ...candidate,
-        status: "approved",
-        reviewedAt: approved.approvedAt,
-        reviewNote: `自动启用：${reason}`,
+        status: "pending",
+        reviewedAt: null,
+        reviewNote: "",
       };
     }
 
@@ -904,15 +760,14 @@ export async function generateSpaceMakeoverLearningCandidates() {
         const match = candidates[matchIndex];
 
         if (match.status === "pending") {
-          const refreshedCandidate =
-            mergePendingCandidate(match, candidate);
-
           candidates[matchIndex] =
-            prepareCandidate(refreshedCandidate);
+            prepareCandidate(
+              mergePendingCandidate(match, candidate),
+            );
 
           refreshed += 1;
         } else {
-          // 已批准和已拒绝的候选保持原记录，不反复覆盖。
+          // 已批准或已拒绝的候选不会被自动覆盖。
           existing += 1;
         }
 
@@ -932,7 +787,6 @@ export async function generateSpaceMakeoverLearningCandidates() {
     return {
       ...current,
       candidates,
-      knowledge,
     };
   });
 
@@ -942,7 +796,8 @@ export async function generateSpaceMakeoverLearningCandidates() {
     addedCount: added,
     refreshedCount: refreshed,
     existingCount: existing,
-    autoActivatedCount: autoActivated,
+    // 保留兼容字段，自动启用永久为 0。
+    autoActivatedCount: 0,
     heldForReviewCount: heldForReview,
     observationCount: state.candidates.filter(
       (item) => item.status === "pending",
@@ -978,7 +833,9 @@ export async function getSpaceMakeoverLearningState() {
       (item) => item.status === "revoked",
     ).length,
     activeKnowledgeCount: knowledge.filter(
-      (item) => item.revokedAt === null,
+      (item) =>
+        item.revokedAt === null &&
+        item.activation !== "automatic",
     ).length,
     sourceOrderCount: new Set(
       candidates.flatMap(
@@ -1084,7 +941,8 @@ export async function approveSpaceMakeoverLearningCandidate(
     .filter(
       (item) =>
         item.candidateId === id &&
-        item.revokedAt === null,
+        item.revokedAt === null &&
+        item.activation === "manual",
     )
     .sort((a, b) => b.approvedAt - a.approvedAt)[0];
 
@@ -1228,7 +1086,11 @@ export async function listActiveSpaceMakeoverKnowledge() {
   const state = await readState();
 
   return state.knowledge
-    .filter((item) => item.revokedAt === null)
+    .filter(
+      (item) =>
+        item.revokedAt === null &&
+        item.activation !== "automatic",
+    )
     .sort((a, b) => a.approvedAt - b.approvedAt)
     .map((item) => ({
       id: item.id,
@@ -1258,7 +1120,8 @@ export async function recordSpaceMakeoverKnowledgeUse(
     const index = current.knowledge.findIndex(
       (item) =>
         item.id === id &&
-        item.revokedAt === null,
+        item.revokedAt === null &&
+        item.activation !== "automatic",
     );
 
     if (index < 0) {
@@ -1285,6 +1148,7 @@ export async function recordSpaceMakeoverKnowledgeUse(
     (item) =>
       item.id === id &&
       item.revokedAt === null &&
+      item.activation !== "automatic" &&
       item.useCount > 0,
   );
 }
