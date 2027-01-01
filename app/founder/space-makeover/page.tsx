@@ -14,6 +14,7 @@ import type {
 
 import { SpaceMakeoverFounderQuotes } from "@/components/space-makeover/SpaceMakeoverFounderQuotes";
 import SpaceMakeoverCommunicationAssistant from "@/components/space-makeover/SpaceMakeoverCommunicationAssistant";
+import SpaceMakeoverDeliveryFollowupAgent from "@/components/space-makeover/SpaceMakeoverDeliveryFollowupAgent";
 
 type SpaceMakeoverPackage =
   | "diagnostic"
@@ -405,8 +406,6 @@ export default function SpaceMakeoverPage() {
         deliveryNote: editForm.deliveryNote,
       };
 
-      // Only submit payment when the amount actually changes.
-      // Ordinary order edits must not trigger payment verification.
       if (paymentChanged) {
         updates.paidAmountFen = nextPaid;
       }
@@ -604,12 +603,14 @@ export default function SpaceMakeoverPage() {
         <h2 style={{ fontSize: 17, margin: "0 0 6px" }}>
           空间改造服务报价
         </h2>
+
         <p style={{ fontSize: 13, color: "#64748b", margin: "0 0 12px" }}>
           选择客户，即可创建报价、查看客户确认和报价历史。
         </p>
 
         <label>
           <span style={labelStyle}>选择报价客户</span>
+
           <select
             value={selectedId}
             onChange={(event) => {
@@ -628,6 +629,7 @@ export default function SpaceMakeoverPage() {
             disabled={loading || records.length === 0}
           >
             <option value="">请选择一笔客户订单</option>
+
             {records.map((record) => (
               <option key={record.id} value={record.id}>
                 {record.customerName} · {record.city} · {record.spaceType}
@@ -703,6 +705,7 @@ export default function SpaceMakeoverPage() {
             <h2 style={{ fontSize: 16, margin: "0 0 6px" }}>
               数据存储状态
             </h2>
+
             <p style={{ fontSize: 13, color: "#64748b", margin: 0 }}>
               客户和订单数据必须写入 Redis 持久化存储。
             </p>
@@ -724,18 +727,17 @@ export default function SpaceMakeoverPage() {
               <p style={{ margin: "5px 0" }}>
                 存储模式：<strong>{health.mode}</strong>
               </p>
+
               <p style={{ margin: "5px 0" }}>
                 持久化状态：
-                <strong>
-                  {health.success ? "可用" : "不可用"}
-                </strong>
+                <strong>{health.success ? "可用" : "不可用"}</strong>
               </p>
+
               <p style={{ margin: "5px 0" }}>
                 写入权限：
-                <strong>
-                  {health.writable ? "允许" : "已停止"}
-                </strong>
+                <strong>{health.writable ? "允许" : "已停止"}</strong>
               </p>
+
               {health.error ? (
                 <p style={{ color: "#b91c1c", margin: "5px 0" }}>
                   {health.error}
@@ -810,6 +812,7 @@ export default function SpaceMakeoverPage() {
               >
                 {item.label}
               </p>
+
               <strong style={{ fontSize: 21 }}>
                 {item.value}
               </strong>
@@ -866,6 +869,7 @@ export default function SpaceMakeoverPage() {
 
             <label>
               <span style={labelStyle}>获客渠道</span>
+
               <select
                 value={form.sourceChannel}
                 onChange={(event) =>
@@ -924,6 +928,7 @@ export default function SpaceMakeoverPage() {
 
             <label>
               <span style={labelStyle}>服务套餐</span>
+
               <select
                 value={form.packageType}
                 onChange={(event) =>
@@ -1014,6 +1019,7 @@ export default function SpaceMakeoverPage() {
             }}
           >
             <option value="all">全部阶段</option>
+
             {Object.entries(STAGE_LABELS).map(
               ([value, label]) => (
                 <option key={value} value={value}>
@@ -1066,6 +1072,7 @@ export default function SpaceMakeoverPage() {
                   <strong style={{ fontSize: 15 }}>
                     {record.customerName}
                   </strong>
+
                   <span style={{ fontSize: 12, color: "#64748b" }}>
                     {STAGE_LABELS[record.stage]}
                   </span>
@@ -1093,9 +1100,11 @@ export default function SpaceMakeoverPage() {
                   <span>
                     报价：{formatMoney(record.quotedAmountFen)}
                   </span>
+
                   <span>
                     已登记：{formatMoney(record.paidAmountFen)}
                   </span>
+
                   <span>
                     {CHANNEL_LABELS[record.sourceChannel]}
                   </span>
@@ -1170,14 +1179,17 @@ export default function SpaceMakeoverPage() {
               <strong>空间需求：</strong>
               {selectedRecord.spaceType}
             </p>
+
             <p style={{ margin: 0 }}>
               <strong>改造目标：</strong>
               {selectedRecord.goals}
             </p>
+
             <p style={{ margin: 0 }}>
               <strong>客户备注：</strong>
               {selectedRecord.customerNotes || "无"}
             </p>
+
             <p style={{ margin: 0 }}>
               <strong>创建时间：</strong>
               {formatDate(selectedRecord.createdAt)}
@@ -1194,6 +1206,7 @@ export default function SpaceMakeoverPage() {
             >
               <label>
                 <span style={labelStyle}>项目阶段</span>
+
                 <select
                   value={editForm.stage}
                   onChange={(event) =>
@@ -1297,6 +1310,10 @@ export default function SpaceMakeoverPage() {
             stage={selectedRecord.stage}
           />
 
+          <SpaceMakeoverDeliveryFollowupAgent
+            orderId={selectedRecord.id}
+          />
+
           <p
             style={{
               fontSize: 12,
@@ -1322,15 +1339,18 @@ export default function SpaceMakeoverPage() {
         }}
       >
         <p style={{ margin: "0 0 6px" }}>
-          AIOS Space Makeover · Founder Operations v0.1
+          AIOS Space Makeover · Founder Operations
         </p>
+
         <p style={{ margin: 0 }}>
           本系统用于空间优化咨询、方案报价和交付记录管理。
           不提供建筑结构、承重墙、燃气、电气、防水等专业安全鉴定。
           涉及相关事项必须由具备相应资质的专业人员现场核查。
         </p>
+
         <p style={{ margin: "6px 0 0" }}>
           当前版本不包含自动联系客户或在线支付功能。
+          客户跟进建议由 Agent 生成，发送前必须由 Founder 确认。
         </p>
       </footer>
     </main>
