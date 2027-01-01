@@ -24,6 +24,7 @@ interface ApiResult {
     revision: number;
     version: number;
   };
+  removed?: boolean;
 }
 
 interface Props {
@@ -52,7 +53,7 @@ async function api(
   const key = getKey();
 
   if (!key) {
-    throw new Error("FOUNDER_KEY_MISSING：Founder Access Key 不存在，请重新登录。");
+    throw new Error("FOUNDER_KEY_MISSING：请重新登录 Founder。");
   }
 
   let response: Response;
@@ -78,7 +79,7 @@ async function api(
 
   if (!contentType.includes("application/json")) {
     throw new Error(
-      `INVALID_API_RESPONSE：接口返回非 JSON 响应，HTTP ${response.status}。`,
+      `INVALID_API_RESPONSE：HTTP ${response.status}`,
     );
   }
 
@@ -87,14 +88,13 @@ async function api(
   try {
     data = (await response.json()) as ApiResult;
   } catch {
-    throw new Error(
-      `INVALID_API_JSON：接口响应无法解析，HTTP ${response.status}。`,
-    );
+    throw new Error(`INVALID_API_JSON：HTTP ${response.status}`);
   }
 
   if (!response.ok || !data.success) {
-    const code = data.code || data.message || "UNKNOWN_API_ERROR";
-    throw new Error(`HTTP_${response.status}：${code}`);
+    throw new Error(
+      `HTTP_${response.status}：${data.code || data.message || "UNKNOWN_API_ERROR"}`,
+    );
   }
 
   return data;
@@ -117,6 +117,7 @@ export default function SpaceMakeoverImageAssets({
   const [loading, setLoading] = useState(true);
   const [listLoaded, setListLoaded] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [removingId, setRemovingId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -131,12 +132,9 @@ export default function SpaceMakeoverImageAssets({
     setLoading(true);
     setListLoaded(false);
     setError("");
-    setNotice("");
     clearPreviews();
 
     try {
-      // 第一步只读取资产列表。
-      // 列表成功与否，不受单张图片预览请求影响。
       const result = await api(endpoint);
       const next = result.assets || [];
 
@@ -145,12 +143,8 @@ export default function SpaceMakeoverImageAssets({
       setAssets(next);
       setListLoaded(true);
 
-      if (next.length === 0) {
-        return;
-      }
+      if (next.length === 0) return;
 
-      // 第二步独立读取每张图片。
-      // 单张图片失败不应导致整个资产列表失败。
       const key = getKey();
 
       const settled = await Promise.allSettled(
@@ -208,14 +202,10 @@ export default function SpaceMakeoverImageAssets({
     } catch (err) {
       if (!mountedRef.current) return;
 
-      // 只有资产列表请求失败才进入这里。
-      // 不将请求失败伪装成“没有图片”。
       setError(describeError(err));
       setAssets([]);
     } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
+      if (mountedRef.current) setLoading(false);
     }
   }, [endpoint, clearPreviews]);
 
@@ -248,7 +238,6 @@ export default function SpaceMakeoverImageAssets({
     let assetId = "";
 
     try {
-      // 1. 创建预签名上传任务。
       const created = await api(endpoint, "POST", {
         action: "create",
         mimeType: file.type,
@@ -256,31 +245,21 @@ export default function SpaceMakeoverImageAssets({
       });
 
       if (!created.upload) {
-        throw new Error("UPLOAD_AUTHORIZATION_MISSING：没有取得图片上传授权。");
+        throw new Error("UPLOAD_AUTHORIZATION_MISSING");
       }
 
       assetId = created.upload.assetId;
 
-      // 2. 浏览器直接上传到 R2。
-      let put: Response;
-
-      try {
-        put = await fetch(created.upload.uploadUrl, {
-          method: "PUT",
-          headers: created.upload.headers,
-          body: file,
-        });
-      } catch (err) {
-        throw new Error(
-          `R2_NETWORK_UPLOAD_FAILED：${describeError(err)}`,
-        );
-      }
+      const put = await fetch(created.upload.uploadUrl, {
+        method: "PUT",
+        headers: created.upload.headers,
+        body: file,
+      });
 
       if (!put.ok) {
         throw new Error(`R2_UPLOAD_FAILED：HTTP ${put.status}`);
       }
 
-      // 3. 服务端校验上传对象并绑定订单。
       const completed = await api(endpoint, "POST", {
         action: "complete",
         assetId,
@@ -290,7 +269,7 @@ export default function SpaceMakeoverImageAssets({
         onDocumentChange?.(completed.document);
       }
 
-      setNotice("图片已上传并绑定当前订单。");
+      setNotice("图片已上传并绑定当前订单。正式交付仍需完成付款核实。");
       await load();
     } catch (err) {
       if (assetId) {
@@ -300,7 +279,7 @@ export default function SpaceMakeoverImageAssets({
             assetId,
           });
         } catch {
-          // 清理失败不覆盖原始上传错误。
+          // Preserve the original upload error.
         }
       }
 
@@ -308,10 +287,39 @@ export default function SpaceMakeoverImageAssets({
     } finally {
       if (mountedRef.current) {
         setUploading(false);
+        if (inputRef.current) inputRef.current.value = "";
+      }
+    }
+  }
 
-        if (inputRef.current) {
-          inputRef.current.value = "";
-        }
+  async function removeAsset(asset: ImageAsset) {
+    const confirmed = window.confirm(
+      "确定从当前交付方案中移除这张图片吗？\n\n不会物理删除原图，也不会影响已经归档的历史交付版本。",
+    );
+
+    if (!confirmed) return;
+
+    setError("");
+    setNotice("");
+    setRemovingId(asset.id);
+
+    try {
+      const result = await api(
+        `${endpoint}/${encodeURIComponent(asset.id)}`,
+        "DELETE",
+      );
+
+      if (result.document) {
+        onDocumentChange?.(result.document);
+      }
+
+      setNotice("已从当前交付方案移除图片，原始图片和历史归档均保留。");
+      await load();
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      if (mountedRef.current) {
+        setRemovingId("");
       }
     }
   }
@@ -334,6 +342,14 @@ export default function SpaceMakeoverImageAssets({
     fontWeight: 600,
   };
 
+  const removeButtonStyle: React.CSSProperties = {
+    ...buttonStyle,
+    minHeight: 34,
+    color: "#b91c1c",
+    borderColor: "#fecaca",
+    fontSize: 12,
+  };
+
   return (
     <section style={cardStyle}>
       <div
@@ -352,7 +368,7 @@ export default function SpaceMakeoverImageAssets({
         <button
           type="button"
           style={buttonStyle}
-          disabled={loading || uploading}
+          disabled={loading || uploading || Boolean(removingId)}
           onClick={() => void load()}
         >
           {loading ? "正在读取..." : "刷新图片"}
@@ -360,14 +376,14 @@ export default function SpaceMakeoverImageAssets({
       </div>
 
       <p style={{ color: "#64748b", fontSize: 12 }}>
-        JPG / PNG / WebP，单张不超过 12MB。上传后保存到 R2 并绑定当前订单。
+        JPG / PNG / WebP，单张不超过 12MB。客户参考照片可在付款前上传；正式设计和交付仍受付款门禁保护。
       </p>
 
       <input
         ref={inputRef}
         type="file"
         accept="image/jpeg,image/png,image/webp"
-        disabled={uploading}
+        disabled={uploading || Boolean(removingId)}
         onChange={(event) => {
           const file = event.target.files?.[0];
           if (file) void upload(file);
@@ -395,16 +411,13 @@ export default function SpaceMakeoverImageAssets({
             overflowWrap: "anywhere",
           }}
         >
-          <strong>图片资产列表读取失败</strong>
+          <strong>图片操作失败</strong>
           <p style={{ marginBottom: 0 }}>{error}</p>
-          <p style={{ marginBottom: 0 }}>
-            请检查当前 Founder 登录状态和网络连接。此错误不代表订单没有图片。
-          </p>
         </div>
       ) : null}
 
       {notice ? (
-        <p role="status" style={{ color: "#166534" }}>
+        <p role="status" style={{ color: "#166534", fontSize: 13 }}>
           {notice}
         </p>
       ) : null}
@@ -442,7 +455,7 @@ export default function SpaceMakeoverImageAssets({
             {previews[asset.id] ? (
               <img
                 src={previews[asset.id]}
-                alt="订单已保存的空间效果图"
+                alt="订单已保存的空间参考图片"
                 style={{
                   width: "100%",
                   height: 150,
@@ -492,6 +505,17 @@ export default function SpaceMakeoverImageAssets({
             >
               {asset.mimeType} · {(asset.sizeBytes / 1024).toFixed(1)} KB
             </figcaption>
+
+            <div style={{ padding: "0 8px 8px" }}>
+              <button
+                type="button"
+                style={removeButtonStyle}
+                disabled={uploading || Boolean(removingId)}
+                onClick={() => void removeAsset(asset)}
+              >
+                {removingId === asset.id ? "正在移除..." : "从当前方案移除"}
+              </button>
+            </div>
           </figure>
         ))}
       </div>
