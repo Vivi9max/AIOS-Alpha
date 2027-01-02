@@ -6,16 +6,9 @@ import {
 } from "next/server";
 
 import {
-  listSpaceMakeoverRecords,
-} from "@/lib/commercial/space-makeover-store";
-
-import {
-  getSpaceMakeoverFollowup,
-} from "@/lib/commercial/space-makeover-followup-agent";
-
-import {
-  syncSpaceMakeoverFollowupTask,
-} from "@/lib/commercial/space-makeover-followup-tasks";
+  processSpaceMakeoverFollowupQueue,
+  getSpaceMakeoverFollowupQueueInsights,
+} from "@/lib/commercial/space-makeover-followup-queue";
 
 import {
   generateSpaceMakeoverLearningCandidates,
@@ -41,7 +34,8 @@ import {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const CONCURRENCY = 3;
+const QUEUE_BATCH_LIMIT = 60;
+const QUEUE_CONCURRENCY = 3;
 const LEASE_RENEW_INTERVAL_MS = 60 * 1000;
 
 function authorized(request: NextRequest): boolean {
@@ -158,74 +152,6 @@ function startLeaseHeartbeat(
   };
 }
 
-async function syncOrders(
-  orderIds: string[],
-  isLeaseLost: () => boolean,
-): Promise<{
-  processed: number;
-  failed: number;
-  stoppedByLeaseLoss: boolean;
-}> {
-  let cursor = 0;
-  let processed = 0;
-  let failed = 0;
-
-  async function worker() {
-    while (true) {
-      if (isLeaseLost()) return;
-
-      const index = cursor;
-      cursor += 1;
-
-      if (index >= orderIds.length) return;
-
-      if (isLeaseLost()) return;
-
-      const orderId = orderIds[index];
-
-      try {
-        const followup =
-          await getSpaceMakeoverFollowup(orderId);
-
-        if (isLeaseLost()) return;
-
-        await syncSpaceMakeoverFollowupTask(followup);
-
-        processed += 1;
-      } catch (error) {
-        failed += 1;
-
-        console.error(
-          "[SPACE_MAKEOVER_CRON_ORDER_FAILED]",
-          {
-            orderId,
-            error:
-              error instanceof Error
-                ? error.message
-                : "Unknown order sync error",
-            timestamp: Date.now(),
-          },
-        );
-      }
-    }
-  }
-
-  await Promise.all(
-    Array.from(
-      {
-        length: Math.min(CONCURRENCY, orderIds.length),
-      },
-      () => worker(),
-    ),
-  );
-
-  return {
-    processed,
-    failed,
-    stoppedByLeaseLoss: isLeaseLost(),
-  };
-}
-
 export async function GET(request: NextRequest) {
   const startedAt = Date.now();
 
@@ -285,24 +211,29 @@ export async function GET(request: NextRequest) {
   let failedCount = 0;
 
   try {
-    const orders = await listSpaceMakeoverRecords();
-
     if (heartbeat.isLost()) {
       throw new Error("SPACE_MAKEOVER_CRON_LEASE_LOST");
     }
 
-    const orderIds = orders.map((order) => order.id);
-    orderCount = orderIds.length;
+    /**
+     * 增量执行：
+     * 不再读取全部订单并逐笔重新计算。
+     * 新订单由 Founder API 即时入队；
+     * 失败任务通过队列租约和退避机制恢复。
+     */
+    const queueExecution =
+      await processSpaceMakeoverFollowupQueue({
+        limit: QUEUE_BATCH_LIMIT,
+        concurrency: QUEUE_CONCURRENCY,
+      });
 
-    const syncResult = await syncOrders(
-      orderIds,
-      heartbeat.isLost,
-    );
+    orderCount = queueExecution.claimed;
+    processedCount = queueExecution.processed;
+    failedCount =
+      queueExecution.failed +
+      queueExecution.deadLettered;
 
-    processedCount = syncResult.processed;
-    failedCount = syncResult.failed;
-
-    if (syncResult.stoppedByLeaseLoss || heartbeat.isLost()) {
+    if (heartbeat.isLost()) {
       const durationMs = Date.now() - startedAt;
 
       await recordRunSafely({
@@ -318,10 +249,11 @@ export async function GET(request: NextRequest) {
           success: false,
           code: "SPACE_MAKEOVER_CRON_LEASE_LOST",
           message:
-            "执行租约续期失败，系统已停止领取新订单。未完成任务等待后续安全重试。",
+            "执行租约续期失败。本轮不再启动新的队列批次，未完成任务等待队列租约到期后恢复。",
           orderCount,
           processed: processedCount,
           failed: failedCount,
+          queueExecution,
           leaseRenewalFailed: true,
           lastLeaseError: heartbeat.getError(),
           externalMessageSent: false,
@@ -331,6 +263,9 @@ export async function GET(request: NextRequest) {
         503,
       );
     }
+
+    const queueInsights =
+      await getSpaceMakeoverFollowupQueueInsights();
 
     if (failedCount > 0) {
       const durationMs = Date.now() - startedAt;
@@ -346,10 +281,12 @@ export async function GET(request: NextRequest) {
       return response(
         {
           success: false,
-          code: "SPACE_MAKEOVER_CRON_ORDER_SYNC_PARTIAL",
+          code: "SPACE_MAKEOVER_CRON_QUEUE_PARTIAL",
           orderCount,
           processed: processedCount,
           failed: failedCount,
+          queueExecution,
+          queueInsights,
           retryOnNextSchedule: true,
           externalMessageSent: false,
           durationMs,
@@ -363,6 +300,10 @@ export async function GET(request: NextRequest) {
       throw new Error("SPACE_MAKEOVER_CRON_LEASE_LOST");
     }
 
+    /**
+     * 只有队列批次正常完成后才生成学习候选。
+     * 学习候选仍然需要人工批准，不自动成为正式知识。
+     */
     const learning =
       await generateSpaceMakeoverLearningCandidates();
 
@@ -405,8 +346,10 @@ export async function GET(request: NextRequest) {
     console.info(
       "[SPACE_MAKEOVER_CRON_COMPLETED]",
       {
-        orderCount,
-        processed: processedCount,
+        claimed: queueExecution.claimed,
+        processed: queueExecution.processed,
+        remaining: queueExecution.remaining,
+        deadLettered: queueExecution.deadLettered,
         generatedCandidates: learning.generatedCount,
         addedCandidates: learning.addedCount,
         refreshedCandidates: learning.refreshedCount,
@@ -424,6 +367,9 @@ export async function GET(request: NextRequest) {
       processed: processedCount,
       failed: 0,
 
+      queueExecution,
+      queueInsights,
+
       learning: {
         generatedCount: learning.generatedCount,
         addedCount: learning.addedCount,
@@ -437,6 +383,7 @@ export async function GET(request: NextRequest) {
       runtimeReadiness,
 
       automaticTaskSync: true,
+      incrementalQueueExecution: true,
       automaticLearningAnalysis: true,
       automaticRuntimeMonitoring: true,
       automaticActivation: false,
@@ -485,7 +432,7 @@ export async function GET(request: NextRequest) {
       {
         success: false,
         code: "SPACE_MAKEOVER_CRON_FAILED",
-        message: "后台同步或学习生成失败，请检查运行日志。",
+        message: "后台队列同步或学习生成失败，请检查运行日志。",
         leaseLost: heartbeat.isLost(),
         lastLeaseError: heartbeat.getError(),
         durationMs,
