@@ -9,6 +9,10 @@
     {
       "path": "/api/health/web-intelligence",
       "schedule": "37 3 * * *"
+    },
+    {
+      "path": "/api/cron/space-makeover",
+      "schedule": "57 3 * * *"
     }
   ]
 }
