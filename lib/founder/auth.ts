@@ -1,7 +1,10 @@
 import type { NextRequest } from "next/server";
 
-const FOUNDER_HEADER = "x-aios-founder-key";
-const FOUNDER_AUTHORIZATION = "authorization";
+const FOUNDER_HEADERS = [
+  "x-aios-founder-key",
+  "x-founder-access-key",
+  "x-access-key",
+] as const;
 
 export type FounderAuthFailure =
   | "not-configured"
@@ -12,48 +15,62 @@ export interface FounderAuthDiagnostics {
   configured: boolean;
   authenticated: boolean;
   failure: FounderAuthFailure | null;
-  source:
-    | "x-aios-founder-key"
-    | "authorization"
-    | "none";
+  source: string;
+  configuredSource: string;
 }
 
-function getConfiguredFounderKey(): string {
-  return (
-    process.env.FOUNDER_ACCESS_KEY?.trim() ?? ""
-  );
+function getConfiguredFounderKey(): {
+  key: string;
+  source: string;
+} {
+  const primary = process.env.FOUNDER_ACCESS_KEY?.trim();
+
+  if (primary) {
+    return {
+      key: primary,
+      source: "FOUNDER_ACCESS_KEY",
+    };
+  }
+
+  const legacy = process.env.AIOS_FOUNDER_ACCESS_KEY?.trim();
+
+  if (legacy) {
+    return {
+      key: legacy,
+      source: "AIOS_FOUNDER_ACCESS_KEY",
+    };
+  }
+
+  return {
+    key: "",
+    source: "none",
+  };
 }
 
 function getRequestFounderKey(
   request: NextRequest,
 ): {
   key: string;
-  source: FounderAuthDiagnostics["source"];
+  source: string;
 } {
-  const directHeader = request.headers
-    .get(FOUNDER_HEADER)
-    ?.trim();
+  for (const header of FOUNDER_HEADERS) {
+    const value = request.headers.get(header)?.trim();
 
-  if (directHeader) {
-    return {
-      key: directHeader,
-      source: "x-aios-founder-key",
-    };
+    if (value) {
+      return {
+        key: value,
+        source: header,
+      };
+    }
   }
 
   const authorization = request.headers
-    .get(FOUNDER_AUTHORIZATION)
+    .get("authorization")
     ?.trim();
 
-  if (
-    authorization
-      ?.toLowerCase()
-      .startsWith("bearer ")
-  ) {
+  if (authorization?.toLowerCase().startsWith("bearer ")) {
     return {
-      key: authorization
-        .slice(7)
-        .trim(),
+      key: authorization.slice(7).trim(),
       source: "authorization",
     };
   }
@@ -68,82 +85,69 @@ function secureCompare(
   first: string,
   second: string,
 ): boolean {
-  if (
-    !first ||
-    !second ||
-    first.length !== second.length
-  ) {
-    return false;
+  if (!first || !second) return false;
+
+  const encoder = new TextEncoder();
+  const a = encoder.encode(first);
+  const b = encoder.encode(second);
+
+  if (a.length !== b.length) return false;
+
+  let difference = 0;
+
+  for (let index = 0; index < a.length; index += 1) {
+    difference |= a[index] ^ b[index];
   }
 
-  let result = 0;
-
-  for (
-    let index = 0;
-    index < first.length;
-    index += 1
-  ) {
-    result |=
-      first.charCodeAt(index) ^
-      second.charCodeAt(index);
-  }
-
-  return result === 0;
-}
-
-export function isFounderConfigured(): boolean {
-  return Boolean(
-    getConfiguredFounderKey(),
-  );
+  return difference === 0;
 }
 
 export function getFounderAuthDiagnostics(
   request: NextRequest,
 ): FounderAuthDiagnostics {
-  const configuredKey =
-    getConfiguredFounderKey();
+  const configured = getConfiguredFounderKey();
+  const received = getRequestFounderKey(request);
 
-  const requestData =
-    getRequestFounderKey(request);
-
-  if (!configuredKey) {
+  if (!configured.key) {
     return {
       configured: false,
       authenticated: false,
       failure: "not-configured",
-      source: requestData.source,
+      source: received.source,
+      configuredSource: configured.source,
     };
   }
 
-  if (!requestData.key) {
+  if (!received.key) {
     return {
       configured: true,
       authenticated: false,
       failure: "missing-key",
-      source: requestData.source,
+      source: received.source,
+      configuredSource: configured.source,
     };
   }
 
-  const authenticated =
-    secureCompare(
-      configuredKey,
-      requestData.key,
-    );
+  const authenticated = secureCompare(
+    configured.key,
+    received.key,
+  );
 
   return {
     configured: true,
     authenticated,
-    failure: authenticated
-      ? null
-      : "invalid-key",
-    source: requestData.source,
+    failure: authenticated ? null : "invalid-key",
+    source: received.source,
+    configuredSource: configured.source,
   };
+}
+
+export function isFounderConfigured(): boolean {
+  return Boolean(getConfiguredFounderKey().key);
 }
 
 export function isFounderRequest(
   request: NextRequest,
 ): boolean {
-  return getFounderAuthDiagnostics(
-    request,
-  ).authenticated;
+  return getFounderAuthDiagnostics(request).authenticated;
 }
