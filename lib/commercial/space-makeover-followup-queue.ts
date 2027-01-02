@@ -499,13 +499,16 @@ async function retryJob(
 
     outcome = dead ? "dead" : "retry";
 
-    const jobs = current.jobs.map((item) =>
+const nextState: SpaceMakeoverQueueJobState =
+  dead ? "dead" : "pending";
+
+const jobs: SpaceMakeoverQueueJob[] =
+  current.jobs.map(
+    (item): SpaceMakeoverQueueJob =>
       item.id === job.id
         ? {
             ...item,
-            state: dead
-              ? "dead"
-              : "pending",
+            state: nextState,
             attempts,
             availableAt: dead
               ? now
@@ -516,7 +519,7 @@ async function retryJob(
             lastError: message,
           }
         : item,
-    );
+  );
 
     return {
       ...current,
