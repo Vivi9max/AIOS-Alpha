@@ -123,6 +123,10 @@ async function readState(): Promise<TaskState> {
   );
 }
 
+/**
+ * Mutations returning the original state are treated as no-ops.
+ * This avoids unnecessary Redis writes and revision increments.
+ */
 async function mutateState(
   mutate: (current: TaskState) => TaskState,
 ): Promise<TaskState> {
@@ -135,6 +139,10 @@ async function mutateState(
   ) {
     const current = await readState();
     const changed = mutate(current);
+
+    if (changed === current) {
+      return current;
+    }
 
     const next: TaskState = {
       ...changed,
@@ -216,6 +224,7 @@ export async function syncSpaceMakeoverFollowupTask(
       result.status === "CUSTOMER_ACCEPTED"
     ) {
       const now = Date.now();
+      let changed = false;
 
       for (let i = 0; i < tasks.length; i += 1) {
         if (
@@ -230,14 +239,18 @@ export async function syncSpaceMakeoverFollowupTask(
             outcomeNote:
               "系统根据订单复盘中的客户验收记录自动关闭。",
           };
+
+          changed = true;
         }
       }
 
-      return { ...current, tasks };
+      return changed
+        ? { ...current, tasks }
+        : current;
     }
 
     if (!isTaskWorthy(result)) {
-      return { ...current, tasks };
+      return current;
     }
 
     if (
@@ -245,7 +258,7 @@ export async function syncSpaceMakeoverFollowupTask(
       tasks[openIndex].fingerprint === fingerprint
     ) {
       selected = tasks[openIndex];
-      return { ...current, tasks };
+      return current;
     }
 
     const now = Date.now();
@@ -297,16 +310,31 @@ export async function syncSpaceMakeoverFollowupTask(
 }
 
 /**
+ * 一次读取全部持久化任务。
+ *
+ * 供跨订单统计使用，避免每笔订单重复读取
+ * 同一份全局 Redis 任务记录。
+ */
+export async function listAllSpaceMakeoverFollowupTasks():
+  Promise<SpaceMakeoverFollowupTask[]> {
+  const state = await readState();
+
+  return [...state.tasks].sort(
+    (a, b) => b.createdAt - a.createdAt,
+  );
+}
+
+/**
  * 获取指定订单的全部跟进任务历史。
  */
 export async function listSpaceMakeoverFollowupTasks(
   orderId: string,
 ): Promise<SpaceMakeoverFollowupTask[]> {
-  const state = await readState();
+  const tasks = await listAllSpaceMakeoverFollowupTasks();
 
-  return state.tasks
-    .filter((task) => task.orderId === orderId)
-    .sort((a, b) => b.createdAt - a.createdAt);
+  return tasks.filter(
+    (task) => task.orderId === orderId,
+  );
 }
 
 /**
@@ -314,9 +342,6 @@ export async function listSpaceMakeoverFollowupTasks(
  *
  * completed 代表内部跟进任务已处理，
  * 不代表客户验收、成交或收款。
- *
- * 仅计算已有任务数据，不读取备注正文，
- * 不自动修改业务规则或正式知识。
  */
 export async function getSpaceMakeoverFollowupTaskInsights(
   orderId: string,
