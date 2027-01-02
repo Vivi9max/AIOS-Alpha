@@ -6,8 +6,7 @@ import {
 } from "next/server";
 
 import {
-  isFounderConfigured,
-  isFounderRequest,
+  getFounderAuthDiagnostics,
 } from "@/lib/founder/auth";
 
 import {
@@ -39,21 +38,29 @@ function json(
 }
 
 function authorize(request: NextRequest) {
-  if (!isFounderConfigured()) {
+  const diagnostics = getFounderAuthDiagnostics(request);
+
+  if (!diagnostics.configured) {
     return json(
       {
         success: false,
         code: "FOUNDER_ACCESS_NOT_CONFIGURED",
+        authFailure: diagnostics.failure,
+        configuredSource: diagnostics.configuredSource,
+        requestSource: diagnostics.source,
       },
       503,
     );
   }
 
-  if (!isFounderRequest(request)) {
+  if (!diagnostics.authenticated) {
     return json(
       {
         success: false,
         code: "FOUNDER_AUTH_REQUIRED",
+        authFailure: diagnostics.failure,
+        configuredSource: diagnostics.configuredSource,
+        requestSource: diagnostics.source,
       },
       401,
     );
