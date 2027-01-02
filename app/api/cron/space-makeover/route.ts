@@ -25,6 +25,12 @@ import {
   getSpaceMakeoverFollowupOperationsInsights,
 } from "@/lib/commercial/space-makeover-followup-insights";
 
+import {
+  recordSpaceMakeoverAutomationRun,
+  getSpaceMakeoverRuntimeReadiness,
+  type SpaceMakeoverAutomationRunOutcome,
+} from "@/lib/commercial/space-makeover-runtime-readiness";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -53,6 +59,34 @@ function response(
       "Referrer-Policy": "no-referrer",
     },
   });
+}
+
+async function recordRunSafely(input: {
+  outcome: SpaceMakeoverAutomationRunOutcome;
+  orderCount: number;
+  processedCount: number;
+  failedCount: number;
+  openTaskCount?: number | null;
+  durationMs: number;
+}) {
+  try {
+    await recordSpaceMakeoverAutomationRun(input);
+    return true;
+  } catch (error) {
+    console.error(
+      "[SPACE_MAKEOVER_RUNTIME_TELEMETRY_FAILED]",
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unknown telemetry error",
+        timestamp: Date.now(),
+      },
+    );
+
+    // 运行遥测故障不能覆盖真实订单同步结果。
+    return false;
+  }
 }
 
 /**
@@ -123,8 +157,12 @@ async function syncOrders(
 /**
  * Vercel Cron entry.
  *
- * 自动同步订单跟进任务及学习候选。
- * 不发送外部消息，不修改报价或财务数据。
+ * 自动同步订单跟进任务及学习候选，
+ * 同时记录运行指标并判断是否需要评估
+ * 更及时的事件驱动运行架构。
+ *
+ * 不发送外部消息，不修改报价或财务数据，
+ * 不自动增加调度频率或付费资源。
  */
 export async function GET(request: NextRequest) {
   const startedAt = Date.now();
@@ -139,23 +177,40 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let orderCount = 0;
+  let processedCount = 0;
+  let failedCount = 0;
+
   try {
     const orders = await listSpaceMakeoverRecords();
 
     const orderIds = orders.map((order) => order.id);
+    orderCount = orderIds.length;
 
     const syncResult = await syncOrders(orderIds);
 
+    processedCount = syncResult.processed;
+    failedCount = syncResult.failed;
+
     // 任何订单同步失败时，不宣称本轮完整成功。
-    // 下次调度会再次安全同步，已有任务通过指纹去重。
     if (syncResult.failed > 0) {
+      const durationMs = Date.now() - startedAt;
+
+      await recordRunSafely({
+        outcome: "partial_failure",
+        orderCount,
+        processedCount,
+        failedCount,
+        durationMs,
+      });
+
       console.error(
         "[SPACE_MAKEOVER_CRON_PARTIAL_FAILURE]",
         {
-          orderCount: orderIds.length,
-          processed: syncResult.processed,
-          failed: syncResult.failed,
-          durationMs: Date.now() - startedAt,
+          orderCount,
+          processed: processedCount,
+          failed: failedCount,
+          durationMs,
         },
       );
 
@@ -163,12 +218,12 @@ export async function GET(request: NextRequest) {
         {
           success: false,
           code: "SPACE_MAKEOVER_CRON_ORDER_SYNC_PARTIAL",
-          orderCount: orderIds.length,
-          processed: syncResult.processed,
-          failed: syncResult.failed,
+          orderCount,
+          processed: processedCount,
+          failed: failedCount,
           retryOnNextSchedule: true,
           externalMessageSent: false,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           timestamp: Date.now(),
         },
         503,
@@ -184,11 +239,38 @@ export async function GET(request: NextRequest) {
 
     const durationMs = Date.now() - startedAt;
 
+    await recordRunSafely({
+      outcome: "success",
+      orderCount,
+      processedCount,
+      failedCount: 0,
+      openTaskCount: followupOperations.openCount,
+      durationMs,
+    });
+
+    let runtimeReadiness = null;
+
+    try {
+      runtimeReadiness =
+        await getSpaceMakeoverRuntimeReadiness();
+    } catch (error) {
+      console.error(
+        "[SPACE_MAKEOVER_RUNTIME_READINESS_UNAVAILABLE]",
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unknown readiness error",
+          timestamp: Date.now(),
+        },
+      );
+    }
+
     console.info(
       "[SPACE_MAKEOVER_CRON_COMPLETED]",
       {
-        orderCount: orderIds.length,
-        processed: syncResult.processed,
+        orderCount,
+        processed: processedCount,
         generatedCandidates: learning.generatedCount,
         addedCandidates: learning.addedCount,
         refreshedCandidates: learning.refreshedCount,
@@ -201,8 +283,8 @@ export async function GET(request: NextRequest) {
       success: true,
       code: "SPACE_MAKEOVER_CRON_COMPLETED",
 
-      orderCount: orderIds.length,
-      processed: syncResult.processed,
+      orderCount,
+      processed: processedCount,
       failed: 0,
 
       learning: {
@@ -215,29 +297,43 @@ export async function GET(request: NextRequest) {
       },
 
       followupOperations,
+      runtimeReadiness,
 
       automaticTaskSync: true,
       automaticLearningAnalysis: true,
+      automaticRuntimeMonitoring: true,
       automaticActivation: false,
 
       externalMessageSent: false,
       automaticCustomerContact: false,
       automaticPaymentAction: false,
+      automaticScheduleUpgrade: false,
+      automaticPaidResourceProvisioning: false,
 
       durationMs,
       timestamp: Date.now(),
     });
   } catch (error) {
+    const durationMs = Date.now() - startedAt;
+
     const message =
       error instanceof Error
         ? error.message
         : "Unknown automation error";
 
+    await recordRunSafely({
+      outcome: "failed",
+      orderCount,
+      processedCount,
+      failedCount: Math.max(1, failedCount),
+      durationMs,
+    });
+
     console.error(
       "[SPACE_MAKEOVER_CRON_FAILED]",
       {
         error: message,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         timestamp: Date.now(),
       },
     );
@@ -247,7 +343,7 @@ export async function GET(request: NextRequest) {
         success: false,
         code: "SPACE_MAKEOVER_CRON_FAILED",
         message: "后台同步或学习生成失败，请检查运行日志。",
-        durationMs: Date.now() - startedAt,
+        durationMs,
         timestamp: Date.now(),
       },
       503,
