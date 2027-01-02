@@ -30,8 +30,11 @@ import {
 
 import {
   enqueueSpaceMakeoverFollowupJob,
-  processSpaceMakeoverFollowupQueue,
 } from "@/lib/commercial/space-makeover-followup-queue";
+
+import {
+  runControlPlaneCycle,
+} from "@/lib/control-plane/engine";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -222,25 +225,29 @@ async function enqueueAndProcessOrder(
       });
 
     const execution =
-      await processSpaceMakeoverFollowupQueue({
+      await runControlPlaneCycle({
+        trigger: "event",
         limit: 1,
-        concurrency: 1,
       });
 
     return {
       enqueued: queued.enqueued,
       jobId: queued.jobId,
       execution,
-      warning: null,
+      warning: execution.success
+        ? null
+        : execution.skipped
+          ? "CONTROL_PLANE_BUSY"
+          : "CONTROL_PLANE_EXECUTION_FAILED",
     };
   } catch (error) {
     const message =
       error instanceof Error
         ? error.message
-        : "Unknown queue enqueue error";
+        : "Unknown Control Plane enqueue error";
 
     console.error(
-      "[SPACE_MAKEOVER_FOLLOWUP_ENQUEUE_FAILED]",
+      "[SPACE_MAKEOVER_CONTROL_PLANE_EVENT_FAILED]",
       {
         orderId: order.id,
         updatedAt: order.updatedAt,
@@ -253,7 +260,7 @@ async function enqueueAndProcessOrder(
       enqueued: false,
       jobId: null,
       execution: null,
-      warning: "FOLLOWUP_QUEUE_ENQUEUE_FAILED",
+      warning: "CONTROL_PLANE_EVENT_FAILED",
     };
   }
 }
