@@ -1,0 +1,369 @@
+import "server-only";
+
+import { createHash, randomUUID } from "node:crypto";
+import { storage } from "@/lib/server-storage";
+import type { SpaceMakeoverFollowupResult } from "@/lib/commercial/space-makeover-followup-agent";
+
+export type FollowupTaskState =
+  | "open"
+  | "completed"
+  | "dismissed"
+  | "superseded";
+
+export interface SpaceMakeoverFollowupTask {
+  id: string;
+  orderId: string;
+  customerName: string;
+  status: SpaceMakeoverFollowupResult["status"];
+  title: string;
+  reason: string;
+  draft: string;
+  canContactCustomer: boolean;
+  archiveCount: number;
+  hasActiveCustomerLink: boolean;
+  customerAccepted: boolean | null;
+  fingerprint: string;
+  state: FollowupTaskState;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  dismissedAt: number | null;
+  outcomeNote: string;
+}
+
+interface TaskState {
+  revision: number;
+  tasks: SpaceMakeoverFollowupTask[];
+  updatedAt: number;
+}
+
+const STORAGE_KEY =
+  "aios:founder:space-makeover:followup-tasks";
+
+const MAX_TASKS = 3000;
+const MAX_CAS_ATTEMPTS = 5;
+
+function emptyState(): TaskState {
+  return {
+    revision: 0,
+    tasks: [],
+    updatedAt: Date.now(),
+  };
+}
+
+function normalizeState(value: unknown): TaskState {
+  if (value === null) return emptyState();
+
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_STORAGE_CORRUPTED",
+    );
+  }
+
+  const item = value as Partial<TaskState>;
+
+  if (
+    !Number.isSafeInteger(item.revision) ||
+    (item.revision ?? -1) < 1 ||
+    !Array.isArray(item.tasks) ||
+    item.tasks.length > MAX_TASKS
+  ) {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_STORAGE_CORRUPTED",
+    );
+  }
+
+  return {
+    revision: item.revision as number,
+    tasks: item.tasks as SpaceMakeoverFollowupTask[],
+    updatedAt:
+      typeof item.updatedAt === "number"
+        ? item.updatedAt
+        : Date.now(),
+  };
+}
+
+async function assertReady(): Promise<void> {
+  if (storage.mode !== "redis") {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_REDIS_REQUIRED",
+    );
+  }
+
+  const health = await storage.health();
+
+  if (!health.success || health.mode !== "redis") {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_REDIS_UNAVAILABLE",
+    );
+  }
+}
+
+async function readState(): Promise<TaskState> {
+  await assertReady();
+
+  return normalizeState(
+    await storage.get<unknown>(STORAGE_KEY),
+  );
+}
+
+async function mutateState(
+  mutate: (current: TaskState) => TaskState,
+): Promise<TaskState> {
+  await assertReady();
+
+  for (
+    let attempt = 0;
+    attempt < MAX_CAS_ATTEMPTS;
+    attempt += 1
+  ) {
+    const current = await readState();
+    const changed = mutate(current);
+
+    const next: TaskState = {
+      ...changed,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+    };
+
+    const saved =
+      await storage.compareAndSetRevision(
+        STORAGE_KEY,
+        current.revision,
+        next,
+      );
+
+    if (saved) return next;
+  }
+
+  throw new Error(
+    "SPACE_MAKEOVER_FOLLOWUP_TASK_CONCURRENT_UPDATE",
+  );
+}
+
+function makeFingerprint(
+  result: SpaceMakeoverFollowupResult,
+): string {
+  const stable = JSON.stringify([
+    result.orderId,
+    result.status,
+    result.title,
+    result.reason,
+    result.draft,
+    result.canContactCustomer,
+    result.archiveCount,
+    result.hasActiveCustomerLink,
+    result.customerAccepted,
+  ]);
+
+  return createHash("sha256")
+    .update(stable)
+    .digest("hex");
+}
+
+function isTaskWorthy(
+  result: SpaceMakeoverFollowupResult,
+): boolean {
+  return (
+    result.status !== "NOT_READY" &&
+    result.status !== "CUSTOMER_ACCEPTED"
+  );
+}
+
+/**
+ * 根据实时订单跟进结果自动同步持久化任务。
+ *
+ * 同一订单、同一状态只保留一个开放任务。
+ * 状态变化时旧任务归档，新任务自动生成。
+ * 客户实际验收时自动关闭开放任务。
+ */
+export async function syncSpaceMakeoverFollowupTask(
+  result: SpaceMakeoverFollowupResult,
+): Promise<SpaceMakeoverFollowupTask | null> {
+  const fingerprint = makeFingerprint(result);
+  let selected: SpaceMakeoverFollowupTask | null = null;
+
+  await mutateState((current) => {
+    const tasks = [...current.tasks];
+
+    const openIndex = tasks.findIndex(
+      (task) =>
+        task.orderId === result.orderId &&
+        task.state === "open",
+    );
+
+    if (
+      result.customerAccepted === true ||
+      result.status === "CUSTOMER_ACCEPTED"
+    ) {
+      const now = Date.now();
+
+      for (let i = 0; i < tasks.length; i += 1) {
+        if (
+          tasks[i].orderId === result.orderId &&
+          tasks[i].state === "open"
+        ) {
+          tasks[i] = {
+            ...tasks[i],
+            state: "completed",
+            updatedAt: now,
+            completedAt: now,
+            outcomeNote:
+              "系统根据订单复盘中的客户验收记录自动关闭。",
+          };
+        }
+      }
+
+      return { ...current, tasks };
+    }
+
+    if (!isTaskWorthy(result)) {
+      return { ...current, tasks };
+    }
+
+    if (
+      openIndex >= 0 &&
+      tasks[openIndex].fingerprint === fingerprint
+    ) {
+      selected = tasks[openIndex];
+      return { ...current, tasks };
+    }
+
+    const now = Date.now();
+
+    if (openIndex >= 0) {
+      tasks[openIndex] = {
+        ...tasks[openIndex],
+        state: "superseded",
+        updatedAt: now,
+        outcomeNote:
+          "订单状态变化，系统已生成更新后的跟进任务。",
+      };
+    }
+
+    if (tasks.length >= MAX_TASKS) {
+      throw new Error(
+        "SPACE_MAKEOVER_FOLLOWUP_TASK_LIMIT",
+      );
+    }
+
+    selected = {
+      id: `smft-${randomUUID()}`,
+      orderId: result.orderId,
+      customerName: result.customerName,
+      status: result.status,
+      title: result.title,
+      reason: result.reason,
+      draft: result.draft,
+      canContactCustomer: result.canContactCustomer,
+      archiveCount: result.archiveCount,
+      hasActiveCustomerLink:
+        result.hasActiveCustomerLink,
+      customerAccepted: result.customerAccepted,
+      fingerprint,
+      state: "open",
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      dismissedAt: null,
+      outcomeNote: "",
+    };
+
+    tasks.push(selected);
+
+    return { ...current, tasks };
+  });
+
+  return selected;
+}
+
+export async function listSpaceMakeoverFollowupTasks(
+  orderId: string,
+): Promise<SpaceMakeoverFollowupTask[]> {
+  const state = await readState();
+
+  return state.tasks
+    .filter((task) => task.orderId === orderId)
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function updateSpaceMakeoverFollowupTask(
+  input: {
+    orderId: string;
+    taskId: string;
+    action: "complete" | "dismiss";
+    outcomeNote?: string;
+  },
+): Promise<SpaceMakeoverFollowupTask> {
+  const note = (input.outcomeNote ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+
+  if (
+    !/^sm-[0-9a-f-]{36}$/i.test(input.orderId) ||
+    !/^smft-[0-9a-f-]{36}$/i.test(input.taskId)
+  ) {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_INVALID_ID",
+    );
+  }
+
+  let updated: SpaceMakeoverFollowupTask | null = null;
+
+  await mutateState((current) => {
+    const index = current.tasks.findIndex(
+      (task) =>
+        task.id === input.taskId &&
+        task.orderId === input.orderId,
+    );
+
+    if (index < 0) {
+      throw new Error(
+        "SPACE_MAKEOVER_FOLLOWUP_TASK_NOT_FOUND",
+      );
+    }
+
+    const task = current.tasks[index];
+
+    if (task.state !== "open") {
+      throw new Error(
+        "SPACE_MAKEOVER_FOLLOWUP_TASK_NOT_OPEN",
+      );
+    }
+
+    const now = Date.now();
+
+    updated = {
+      ...task,
+      state:
+        input.action === "complete"
+          ? "completed"
+          : "dismissed",
+      updatedAt: now,
+      completedAt:
+        input.action === "complete" ? now : null,
+      dismissedAt:
+        input.action === "dismiss" ? now : null,
+      outcomeNote: note,
+    };
+
+    const tasks = [...current.tasks];
+    tasks[index] = updated;
+
+    return { ...current, tasks };
+  });
+
+  if (!updated) {
+    throw new Error(
+      "SPACE_MAKEOVER_FOLLOWUP_TASK_UPDATE_FAILED",
+    );
+  }
+
+  return updated;
+}
