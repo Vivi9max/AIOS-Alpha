@@ -1,10 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-
-import {
-  storage,
-} from "@/lib/server-storage";
+import { storage } from "@/lib/server-storage";
 
 interface CronLockState {
   revision: number;
@@ -18,9 +15,7 @@ export interface SpaceMakeoverCronLease {
   expiresAt: number;
 }
 
-const STORAGE_KEY =
-  "aios:founder:space-makeover:cron-lease";
-
+const STORAGE_KEY = "aios:founder:space-makeover:cron-lease";
 const LEASE_DURATION_MS = 8 * 60 * 1000;
 const MAX_CAS_ATTEMPTS = 8;
 
@@ -41,9 +36,7 @@ function normalizeState(value: unknown): CronLockState {
     typeof value !== "object" ||
     Array.isArray(value)
   ) {
-    throw new Error(
-      "SPACE_MAKEOVER_CRON_LOCK_STORAGE_CORRUPTED",
-    );
+    throw new Error("SPACE_MAKEOVER_CRON_LOCK_STORAGE_CORRUPTED");
   }
 
   const item = value as Partial<CronLockState>;
@@ -52,12 +45,9 @@ function normalizeState(value: unknown): CronLockState {
     !Number.isSafeInteger(item.revision) ||
     (item.revision ?? -1) < 1 ||
     !Number.isFinite(item.expiresAt) ||
-    typeof item.token !== "string" &&
-      item.token !== null
+    (typeof item.token !== "string" && item.token !== null)
   ) {
-    throw new Error(
-      "SPACE_MAKEOVER_CRON_LOCK_STORAGE_CORRUPTED",
-    );
+    throw new Error("SPACE_MAKEOVER_CRON_LOCK_STORAGE_CORRUPTED");
   }
 
   return {
@@ -71,49 +61,32 @@ function normalizeState(value: unknown): CronLockState {
   };
 }
 
-async function assertReady() {
+async function assertReady(): Promise<void> {
   if (storage.mode !== "redis") {
-    throw new Error(
-      "SPACE_MAKEOVER_CRON_LOCK_REDIS_REQUIRED",
-    );
+    throw new Error("SPACE_MAKEOVER_CRON_LOCK_REDIS_REQUIRED");
   }
 
   const health = await storage.health();
 
   if (!health.success || health.mode !== "redis") {
-    throw new Error(
-      "SPACE_MAKEOVER_CRON_LOCK_REDIS_UNAVAILABLE",
-    );
+    throw new Error("SPACE_MAKEOVER_CRON_LOCK_REDIS_UNAVAILABLE");
   }
 }
 
-/**
- * 使用 Redis revision CAS 获取执行租约。
- *
- * 同一时间只允许一个有效 token 持有租约。
- * 过期租约可被下一次执行安全接管。
- */
 export async function acquireSpaceMakeoverCronLease():
   Promise<SpaceMakeoverCronLease | null> {
   await assertReady();
 
   const token = randomUUID();
 
-  for (
-    let attempt = 0;
-    attempt < MAX_CAS_ATTEMPTS;
-    attempt += 1
-  ) {
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
     const current = normalizeState(
       await storage.get<unknown>(STORAGE_KEY),
     );
 
     const now = Date.now();
 
-    if (
-      current.token &&
-      current.expiresAt > now
-    ) {
+    if (current.token && current.expiresAt > now) {
       return null;
     }
 
@@ -124,12 +97,11 @@ export async function acquireSpaceMakeoverCronLease():
       updatedAt: now,
     };
 
-    const saved =
-      await storage.compareAndSetRevision(
-        STORAGE_KEY,
-        current.revision,
-        next,
-      );
+    const saved = await storage.compareAndSetRevision(
+      STORAGE_KEY,
+      current.revision,
+      next,
+    );
 
     if (saved) {
       return {
@@ -139,9 +111,54 @@ export async function acquireSpaceMakeoverCronLease():
     }
   }
 
-  throw new Error(
-    "SPACE_MAKEOVER_CRON_LOCK_CONCURRENT_UPDATE",
-  );
+  throw new Error("SPACE_MAKEOVER_CRON_LOCK_CONCURRENT_UPDATE");
+}
+
+/**
+ * 只有当前有效租约的持有者可以续租。
+ * 租约已经过期或被其他执行实例接管时，禁止复活旧租约。
+ */
+export async function renewSpaceMakeoverCronLease(
+  lease: SpaceMakeoverCronLease,
+): Promise<SpaceMakeoverCronLease | null> {
+  await assertReady();
+
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
+    const current = normalizeState(
+      await storage.get<unknown>(STORAGE_KEY),
+    );
+
+    const now = Date.now();
+
+    if (
+      current.token !== lease.token ||
+      current.expiresAt <= now
+    ) {
+      return null;
+    }
+
+    const next: CronLockState = {
+      revision: current.revision + 1,
+      token: lease.token,
+      expiresAt: now + LEASE_DURATION_MS,
+      updatedAt: now,
+    };
+
+    const saved = await storage.compareAndSetRevision(
+      STORAGE_KEY,
+      current.revision,
+      next,
+    );
+
+    if (saved) {
+      return {
+        token: lease.token,
+        expiresAt: next.expiresAt,
+      };
+    }
+  }
+
+  throw new Error("SPACE_MAKEOVER_CRON_LOCK_RENEW_CONFLICT");
 }
 
 /**
@@ -153,11 +170,7 @@ export async function releaseSpaceMakeoverCronLease(
 ): Promise<boolean> {
   await assertReady();
 
-  for (
-    let attempt = 0;
-    attempt < MAX_CAS_ATTEMPTS;
-    attempt += 1
-  ) {
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
     const current = normalizeState(
       await storage.get<unknown>(STORAGE_KEY),
     );
@@ -175,17 +188,14 @@ export async function releaseSpaceMakeoverCronLease(
       updatedAt: now,
     };
 
-    const saved =
-      await storage.compareAndSetRevision(
-        STORAGE_KEY,
-        current.revision,
-        next,
-      );
+    const saved = await storage.compareAndSetRevision(
+      STORAGE_KEY,
+      current.revision,
+      next,
+    );
 
     if (saved) return true;
   }
 
-  throw new Error(
-    "SPACE_MAKEOVER_CRON_LOCK_RELEASE_CONFLICT",
-  );
+  throw new Error("SPACE_MAKEOVER_CRON_LOCK_RELEASE_CONFLICT");
 }
