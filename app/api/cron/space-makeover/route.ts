@@ -33,13 +33,16 @@ import {
 
 import {
   acquireSpaceMakeoverCronLease,
+  renewSpaceMakeoverCronLease,
   releaseSpaceMakeoverCronLease,
+  type SpaceMakeoverCronLease,
 } from "@/lib/commercial/space-makeover-cron-lock";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const CONCURRENCY = 3;
+const LEASE_RENEW_INTERVAL_MS = 60 * 1000;
 
 function authorized(request: NextRequest): boolean {
   const secret = process.env.CRON_SECRET?.trim();
@@ -93,11 +96,75 @@ async function recordRunSafely(input: {
   }
 }
 
+function startLeaseHeartbeat(
+  initialLease: SpaceMakeoverCronLease,
+) {
+  let currentLease = initialLease;
+  let lost = false;
+  let renewalInFlight = false;
+  let lastRenewedAt = Date.now();
+  let lastError: string | null = null;
+
+  const timer = setInterval(async () => {
+    if (lost || renewalInFlight) return;
+
+    renewalInFlight = true;
+
+    try {
+      const renewed =
+        await renewSpaceMakeoverCronLease(currentLease);
+
+      if (!renewed) {
+        lost = true;
+        lastError = "LEASE_OWNERSHIP_LOST";
+
+        console.error(
+          "[SPACE_MAKEOVER_CRON_LEASE_LOST]",
+          {
+            timestamp: Date.now(),
+          },
+        );
+
+        return;
+      }
+
+      currentLease = renewed;
+      lastRenewedAt = Date.now();
+      lastError = null;
+    } catch (error) {
+      lost = true;
+      lastError =
+        error instanceof Error
+          ? error.message
+          : "Unknown lease renewal error";
+
+      console.error(
+        "[SPACE_MAKEOVER_CRON_LEASE_RENEW_FAILED]",
+        {
+          error: lastError,
+          timestamp: Date.now(),
+        },
+      );
+    } finally {
+      renewalInFlight = false;
+    }
+  }, LEASE_RENEW_INTERVAL_MS);
+
+  return {
+    isLost: () => lost,
+    getLastRenewedAt: () => lastRenewedAt,
+    getError: () => lastError,
+    stop: () => clearInterval(timer),
+  };
+}
+
 async function syncOrders(
   orderIds: string[],
+  isLeaseLost: () => boolean,
 ): Promise<{
   processed: number;
   failed: number;
+  stoppedByLeaseLoss: boolean;
 }> {
   let cursor = 0;
   let processed = 0;
@@ -105,16 +172,22 @@ async function syncOrders(
 
   async function worker() {
     while (true) {
+      if (isLeaseLost()) return;
+
       const index = cursor;
       cursor += 1;
 
       if (index >= orderIds.length) return;
+
+      if (isLeaseLost()) return;
 
       const orderId = orderIds[index];
 
       try {
         const followup =
           await getSpaceMakeoverFollowup(orderId);
+
+        if (isLeaseLost()) return;
 
         await syncSpaceMakeoverFollowupTask(followup);
 
@@ -140,27 +213,19 @@ async function syncOrders(
   await Promise.all(
     Array.from(
       {
-        length: Math.min(
-          CONCURRENCY,
-          orderIds.length,
-        ),
+        length: Math.min(CONCURRENCY, orderIds.length),
       },
       () => worker(),
     ),
   );
 
-  return { processed, failed };
+  return {
+    processed,
+    failed,
+    stoppedByLeaseLoss: isLeaseLost(),
+  };
 }
 
-/**
- * Vercel Cron entry.
- *
- * Redis 租约防止多个 Cron 实例同时扫描订单。
- * 订单同步保持幂等，失败订单在后续调度中重试。
- *
- * 不发送外部消息，不修改报价或财务数据，
- * 不自动增加调度频率或付费资源。
- */
 export async function GET(request: NextRequest) {
   const startedAt = Date.now();
 
@@ -174,7 +239,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  let lease;
+  let lease: SpaceMakeoverCronLease | null = null;
 
   try {
     lease = await acquireSpaceMakeoverCronLease();
@@ -194,8 +259,7 @@ export async function GET(request: NextRequest) {
       {
         success: false,
         code: "SPACE_MAKEOVER_CRON_LOCK_UNAVAILABLE",
-        message:
-          "无法确认后台执行锁状态，本轮任务已安全停止。",
+        message: "无法确认后台执行锁状态，本轮任务已安全停止。",
       },
       503,
     );
@@ -208,13 +272,13 @@ export async function GET(request: NextRequest) {
         code: "SPACE_MAKEOVER_CRON_ALREADY_RUNNING",
         skipped: true,
         retryOnNextSchedule: true,
-        message:
-          "已有后台任务持有有效执行租约，本轮跳过以避免重复扫描。",
         externalMessageSent: false,
       },
       202,
     );
   }
+
+  const heartbeat = startLeaseHeartbeat(lease);
 
   let orderCount = 0;
   let processedCount = 0;
@@ -223,15 +287,52 @@ export async function GET(request: NextRequest) {
   try {
     const orders = await listSpaceMakeoverRecords();
 
+    if (heartbeat.isLost()) {
+      throw new Error("SPACE_MAKEOVER_CRON_LEASE_LOST");
+    }
+
     const orderIds = orders.map((order) => order.id);
     orderCount = orderIds.length;
 
-    const syncResult = await syncOrders(orderIds);
+    const syncResult = await syncOrders(
+      orderIds,
+      heartbeat.isLost,
+    );
 
     processedCount = syncResult.processed;
     failedCount = syncResult.failed;
 
-    if (syncResult.failed > 0) {
+    if (syncResult.stoppedByLeaseLoss || heartbeat.isLost()) {
+      const durationMs = Date.now() - startedAt;
+
+      await recordRunSafely({
+        outcome: "partial_failure",
+        orderCount,
+        processedCount,
+        failedCount: Math.max(1, failedCount),
+        durationMs,
+      });
+
+      return response(
+        {
+          success: false,
+          code: "SPACE_MAKEOVER_CRON_LEASE_LOST",
+          message:
+            "执行租约续期失败，系统已停止领取新订单。未完成任务等待后续安全重试。",
+          orderCount,
+          processed: processedCount,
+          failed: failedCount,
+          leaseRenewalFailed: true,
+          lastLeaseError: heartbeat.getError(),
+          externalMessageSent: false,
+          durationMs,
+          timestamp: Date.now(),
+        },
+        503,
+      );
+    }
+
+    if (failedCount > 0) {
       const durationMs = Date.now() - startedAt;
 
       await recordRunSafely({
@@ -241,16 +342,6 @@ export async function GET(request: NextRequest) {
         failedCount,
         durationMs,
       });
-
-      console.error(
-        "[SPACE_MAKEOVER_CRON_PARTIAL_FAILURE]",
-        {
-          orderCount,
-          processed: processedCount,
-          failed: failedCount,
-          durationMs,
-        },
-      );
 
       return response(
         {
@@ -268,8 +359,16 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (heartbeat.isLost()) {
+      throw new Error("SPACE_MAKEOVER_CRON_LEASE_LOST");
+    }
+
     const learning =
       await generateSpaceMakeoverLearningCandidates();
+
+    if (heartbeat.isLost()) {
+      throw new Error("SPACE_MAKEOVER_CRON_LEASE_LOST");
+    }
 
     const followupOperations =
       await getSpaceMakeoverFollowupOperationsInsights();
@@ -312,6 +411,7 @@ export async function GET(request: NextRequest) {
         addedCandidates: learning.addedCount,
         refreshedCandidates: learning.refreshedCount,
         durationMs,
+        lastLeaseRenewedAt: heartbeat.getLastRenewedAt(),
         timestamp: Date.now(),
       },
     );
@@ -340,6 +440,12 @@ export async function GET(request: NextRequest) {
       automaticLearningAnalysis: true,
       automaticRuntimeMonitoring: true,
       automaticActivation: false,
+
+      leaseRenewal: {
+        enabled: true,
+        intervalMs: LEASE_RENEW_INTERVAL_MS,
+        lastRenewedAt: heartbeat.getLastRenewedAt(),
+      },
 
       externalMessageSent: false,
       automaticCustomerContact: false,
@@ -379,14 +485,17 @@ export async function GET(request: NextRequest) {
       {
         success: false,
         code: "SPACE_MAKEOVER_CRON_FAILED",
-        message:
-          "后台同步或学习生成失败，请检查运行日志。",
+        message: "后台同步或学习生成失败，请检查运行日志。",
+        leaseLost: heartbeat.isLost(),
+        lastLeaseError: heartbeat.getError(),
         durationMs,
         timestamp: Date.now(),
       },
       503,
     );
   } finally {
+    heartbeat.stop();
+
     try {
       await releaseSpaceMakeoverCronLease(lease);
     } catch (error) {
