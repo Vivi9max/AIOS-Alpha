@@ -573,8 +573,8 @@ export async function getControlPlaneSnapshot() {
       ready: false,
       status: "storage_unavailable",
       storage: {
-        mode: storage.mode,
         ...health,
+        mode: storage.mode,
       },
       services: CONTROL_PLANE_SERVICES,
       state: null,
