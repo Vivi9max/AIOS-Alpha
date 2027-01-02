@@ -28,6 +28,11 @@ import {
   recordSpaceMakeoverManualPayment,
 } from "@/lib/commercial/space-makeover-agent";
 
+import {
+  enqueueSpaceMakeoverFollowupJob,
+  processSpaceMakeoverFollowupQueue,
+} from "@/lib/commercial/space-makeover-followup-queue";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -194,6 +199,65 @@ function mapStoreError(
   );
 }
 
+/**
+ * 订单写入成功后，将最新订单版本放入持久化队列。
+ *
+ * 队列失败不会伪装成订单写入失败：
+ * 订单仍然保留，并通过 warning 和日志暴露问题。
+ *
+ * 这里只执行内部任务，不联系客户、不修改报价、
+ * 不执行收费或退款。
+ */
+async function enqueueAndProcessOrder(
+  order: {
+    id: string;
+    updatedAt: number;
+  },
+): Promise<Record<string, unknown>> {
+  try {
+    const queued =
+      await enqueueSpaceMakeoverFollowupJob({
+        orderId: order.id,
+        eventVersion: order.updatedAt,
+      });
+
+    const execution =
+      await processSpaceMakeoverFollowupQueue({
+        limit: 1,
+        concurrency: 1,
+      });
+
+    return {
+      enqueued: queued.enqueued,
+      jobId: queued.jobId,
+      execution,
+      warning: null,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Unknown queue enqueue error";
+
+    console.error(
+      "[SPACE_MAKEOVER_FOLLOWUP_ENQUEUE_FAILED]",
+      {
+        orderId: order.id,
+        updatedAt: order.updatedAt,
+        error: message,
+        timestamp: Date.now(),
+      },
+    );
+
+    return {
+      enqueued: false,
+      jobId: null,
+      execution: null,
+      warning: "FOLLOWUP_QUEUE_ENQUEUE_FAILED",
+    };
+  }
+}
+
 export async function GET(
   request: NextRequest,
 ) {
@@ -240,13 +304,14 @@ export async function GET(
     return jsonResponse({
       success: true,
       code: "SPACE_MAKEOVER_RECORDS_LISTED",
-      version: "0.9.0",
+      version: "0.11.5",
       health,
       records,
       stats,
       count: records.length,
       paymentVerification: "MANUAL_ENTRY_ONLY",
       agentWorkflow: true,
+      incrementalFollowupQueue: true,
       externalSideEffectExecuted: false,
     });
   } catch (error) {
@@ -333,11 +398,18 @@ export async function POST(
           body.input as unknown as CreateSpaceMakeoverInput,
         );
 
+      const automationQueue =
+        await enqueueAndProcessOrder({
+          id: record.id,
+          updatedAt: record.updatedAt,
+        });
+
       return jsonResponse(
         {
           success: true,
           code: "SPACE_MAKEOVER_RECORD_CREATED",
           record,
+          automationQueue,
           paymentVerification: "NOT_PAID",
           externalSideEffectExecuted: false,
         },
@@ -374,10 +446,17 @@ export async function POST(
 
         record = paymentResult.order;
 
+        const automationQueue =
+          await enqueueAndProcessOrder({
+            id: record.id,
+            updatedAt: record.updatedAt,
+          });
+
         return jsonResponse({
           success: true,
           code: "SPACE_MAKEOVER_PAYMENT_RECORDED",
           record,
+          automationQueue,
           paymentVerification: "MANUALLY_VERIFIED",
           paymentVerified: paymentResult.paymentVerified,
           designMayStart: paymentResult.canStartDesign,
@@ -408,10 +487,17 @@ export async function POST(
         );
       }
 
+      const automationQueue =
+        await enqueueAndProcessOrder({
+          id: record.id,
+          updatedAt: record.updatedAt,
+        });
+
       return jsonResponse({
         success: true,
         code: "SPACE_MAKEOVER_RECORD_UPDATED",
         record,
+        automationQueue,
         paymentVerification: "MANUAL_ENTRY_ONLY",
         externalSideEffectExecuted: false,
       });
