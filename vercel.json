@@ -11,7 +11,7 @@
       "schedule": "37 3 * * *"
     },
     {
-      "path": "/api/cron/space-makeover",
+      "path": "/api/cron/control-plane",
       "schedule": "57 3 * * *"
     }
   ]
