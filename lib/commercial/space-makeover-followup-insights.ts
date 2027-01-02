@@ -1,8 +1,9 @@
 import "server-only";
 
 import { listSpaceMakeoverRecords } from "@/lib/commercial/space-makeover-store";
+
 import {
-  listSpaceMakeoverFollowupTasks,
+  listAllSpaceMakeoverFollowupTasks,
   type SpaceMakeoverFollowupTask,
 } from "@/lib/commercial/space-makeover-followup-tasks";
 
@@ -27,44 +28,81 @@ function countState(
   tasks: SpaceMakeoverFollowupTask[],
   state: SpaceMakeoverFollowupTask["state"],
 ): number {
-  return tasks.filter((task) => task.state === state).length;
+  return tasks.filter(
+    (task) => task.state === state,
+  ).length;
 }
 
 /**
  * 汇总所有订单的跟进任务，生成只读运营观察。
+ *
+ * 优化：
+ * 1. 订单记录读取一次。
+ * 2. 全局任务记录读取一次。
+ * 3. 内存分组统计，不再逐订单重复读取 Redis。
  *
  * 不读取 outcomeNote 正文，不接触客户原始沟通内容。
  * 不修改任务、正式知识、报价、财务或客户状态。
  */
 export async function getSpaceMakeoverFollowupOperationsInsights():
   Promise<SpaceMakeoverFollowupOperationsInsights> {
-  const orders = await listSpaceMakeoverRecords();
+  const [orders, allTasks] = await Promise.all([
+    listSpaceMakeoverRecords(),
+    listAllSpaceMakeoverFollowupTasks(),
+  ]);
 
-  const taskGroups = await Promise.all(
-    orders.map((order) =>
-      listSpaceMakeoverFollowupTasks(order.id),
-    ),
+  const taskGroups = new Map<
+    string,
+    SpaceMakeoverFollowupTask[]
+  >();
+
+  for (const task of allTasks) {
+    const group = taskGroups.get(task.orderId) ?? [];
+    group.push(task);
+    taskGroups.set(task.orderId, group);
+  }
+
+  // 只统计当前仍存在的订单，保持原有统计口径。
+  const currentOrderTasks = orders.flatMap(
+    (order) => taskGroups.get(order.id) ?? [],
   );
 
-  const tasks = taskGroups.flat();
+  const openCount = countState(
+    currentOrderTasks,
+    "open",
+  );
 
-  const openCount = countState(tasks, "open");
-  const completedCount = countState(tasks, "completed");
-  const dismissedCount = countState(tasks, "dismissed");
-  const supersededCount = countState(tasks, "superseded");
+  const completedCount = countState(
+    currentOrderTasks,
+    "completed",
+  );
+
+  const dismissedCount = countState(
+    currentOrderTasks,
+    "dismissed",
+  );
+
+  const supersededCount = countState(
+    currentOrderTasks,
+    "superseded",
+  );
 
   const closedCount =
     completedCount + dismissedCount;
 
-  const ordersWithTasks = taskGroups.filter(
-    (group) => group.length > 0,
+  const ordersWithTasks = orders.filter(
+    (order) =>
+      (taskGroups.get(order.id)?.length ?? 0) > 0,
   ).length;
 
-  const ordersWithOpenTasks = taskGroups.filter(
-    (group) => group.some((task) => task.state === "open"),
+  const ordersWithOpenTasks = orders.filter(
+    (order) =>
+      (taskGroups.get(order.id) ?? []).some(
+        (task) => task.state === "open",
+      ),
   ).length;
 
-  const outcomeNoteCount = tasks.filter(
+  const outcomeNoteCount = currentOrderTasks.filter(
     (task) => Boolean(task.outcomeNote.trim()),
   ).length;
 
@@ -74,13 +112,13 @@ export async function getSpaceMakeoverFollowupOperationsInsights():
       : null;
 
   const supersededRate =
-    tasks.length > 0
-      ? supersededCount / tasks.length
+    currentOrderTasks.length > 0
+      ? supersededCount / currentOrderTasks.length
       : null;
 
   const observations: string[] = [];
 
-  if (tasks.length === 0) {
+  if (currentOrderTasks.length === 0) {
     observations.push(
       "目前尚无持久化跟进任务记录。随着真实订单进入跟进流程，系统会逐步形成运营观察。",
     );
@@ -92,7 +130,7 @@ export async function getSpaceMakeoverFollowupOperationsInsights():
     }
 
     if (
-      tasks.length >= 3 &&
+      currentOrderTasks.length >= 3 &&
       supersededRate !== null &&
       supersededRate >= 0.3
     ) {
@@ -133,7 +171,7 @@ export async function getSpaceMakeoverFollowupOperationsInsights():
     orderCount: orders.length,
     ordersWithTasks,
     ordersWithOpenTasks,
-    totalTaskCount: tasks.length,
+    totalTaskCount: currentOrderTasks.length,
     openCount,
     completedCount,
     dismissedCount,
