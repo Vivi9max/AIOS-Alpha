@@ -31,6 +31,18 @@ export interface SpaceMakeoverFollowupTask {
   outcomeNote: string;
 }
 
+export interface SpaceMakeoverFollowupTaskInsights {
+  totalCount: number;
+  openCount: number;
+  completedCount: number;
+  dismissedCount: number;
+  supersededCount: number;
+  closedCount: number;
+  outcomeNoteCount: number;
+  completionRate: number | null;
+  generatedAt: number;
+}
+
 interface TaskState {
   revision: number;
   tasks: SpaceMakeoverFollowupTask[];
@@ -180,6 +192,9 @@ function isTaskWorthy(
  * 同一订单、同一状态只保留一个开放任务。
  * 状态变化时旧任务归档，新任务自动生成。
  * 客户实际验收时自动关闭开放任务。
+ *
+ * 此操作只维护内部跟进任务，
+ * 不会向客户发送消息，也不会修改财务记录。
  */
 export async function syncSpaceMakeoverFollowupTask(
   result: SpaceMakeoverFollowupResult,
@@ -281,6 +296,9 @@ export async function syncSpaceMakeoverFollowupTask(
   return selected;
 }
 
+/**
+ * 获取指定订单的全部跟进任务历史。
+ */
 export async function listSpaceMakeoverFollowupTasks(
   orderId: string,
 ): Promise<SpaceMakeoverFollowupTask[]> {
@@ -291,6 +309,68 @@ export async function listSpaceMakeoverFollowupTasks(
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
+/**
+ * 自动统计指定订单的跟进任务运营指标。
+ *
+ * completed 代表内部跟进任务已处理，
+ * 不代表客户验收、成交或收款。
+ *
+ * 仅计算已有任务数据，不读取备注正文，
+ * 不自动修改业务规则或正式知识。
+ */
+export async function getSpaceMakeoverFollowupTaskInsights(
+  orderId: string,
+): Promise<SpaceMakeoverFollowupTaskInsights> {
+  const tasks =
+    await listSpaceMakeoverFollowupTasks(orderId);
+
+  const openCount = tasks.filter(
+    (task) => task.state === "open",
+  ).length;
+
+  const completedCount = tasks.filter(
+    (task) => task.state === "completed",
+  ).length;
+
+  const dismissedCount = tasks.filter(
+    (task) => task.state === "dismissed",
+  ).length;
+
+  const supersededCount = tasks.filter(
+    (task) => task.state === "superseded",
+  ).length;
+
+  const closedCount =
+    completedCount + dismissedCount;
+
+  const outcomeNoteCount = tasks.filter(
+    (task) => Boolean(task.outcomeNote.trim()),
+  ).length;
+
+  return {
+    totalCount: tasks.length,
+    openCount,
+    completedCount,
+    dismissedCount,
+    supersededCount,
+    closedCount,
+    outcomeNoteCount,
+    completionRate:
+      closedCount > 0
+        ? completedCount / closedCount
+        : null,
+    generatedAt: Date.now(),
+  };
+}
+
+/**
+ * 更新跟进任务状态。
+ *
+ * complete：标记内部跟进工作已处理。
+ * dismiss：标记当前任务不再跟进。
+ *
+ * 不会触发客户消息、报价、收费或退款。
+ */
 export async function updateSpaceMakeoverFollowupTask(
   input: {
     orderId: string;
