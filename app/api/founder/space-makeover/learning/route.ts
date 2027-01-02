@@ -15,6 +15,10 @@ import {
   getSpaceMakeoverLearningState,
 } from "@/lib/commercial/space-makeover-learning";
 
+import {
+  getSpaceMakeoverFollowupOperationsInsights,
+} from "@/lib/commercial/space-makeover-followup-insights";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -57,9 +61,10 @@ function authorize(request: NextRequest) {
 }
 
 function mapError(error: unknown) {
-  const code = error instanceof Error
-    ? error.message
-    : "SPACE_MAKEOVER_LEARNING_FAILED";
+  const code =
+    error instanceof Error
+      ? error.message
+      : "SPACE_MAKEOVER_LEARNING_FAILED";
 
   if (
     code === "SPACE_MAKEOVER_LEARNING_REDIS_REQUIRED" ||
@@ -120,6 +125,22 @@ function mapError(error: unknown) {
     );
   }
 
+  if (
+    code.includes("FOLLOWUP_TASK_REDIS") ||
+    code.includes("FOLLOWUP_TASK_STORAGE") ||
+    code.includes("FOLLOWUP_TASK_CONCURRENT_UPDATE")
+  ) {
+    return respond(
+      {
+        success: false,
+        code: "SPACE_MAKEOVER_FOLLOWUP_INSIGHTS_UNAVAILABLE",
+        message:
+          "跟进任务持久化数据暂不可用，运营观察未能完整生成。",
+      },
+      503,
+    );
+  }
+
   return respond(
     {
       success: false,
@@ -130,6 +151,12 @@ function mapError(error: unknown) {
   );
 }
 
+/**
+ * GET
+ *
+ * 返回正式学习中心状态，以及跨订单跟进运营观察。
+ * 只读统计不会自动批准或启用正式知识。
+ */
 export async function GET(request: NextRequest) {
   const authError = authorize(request);
 
@@ -138,13 +165,23 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const state =
-      await getSpaceMakeoverLearningState();
+    const [
+      state,
+      followupOperations,
+    ] = await Promise.all([
+      getSpaceMakeoverLearningState(),
+      getSpaceMakeoverFollowupOperationsInsights(),
+    ]);
 
     return respond({
       success: true,
       code: "SPACE_MAKEOVER_LEARNING_STATE_LOADED",
+
       ...state,
+
+      followupOperations,
+
+      automaticFollowupAnalysis: true,
       automaticActivation: false,
       humanApprovalRequiredForActivation: true,
       highRiskChangesRequireHumanConfirmation: true,
@@ -155,6 +192,14 @@ export async function GET(request: NextRequest) {
   }
 }
 
+/**
+ * POST
+ *
+ * 重新生成结构化学习候选，
+ * 并同步返回最新跨订单跟进运营观察。
+ *
+ * 生成候选不等于批准正式知识。
+ */
 export async function POST(request: NextRequest) {
   const authError = authorize(request);
 
@@ -223,20 +268,31 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const result =
-      await generateSpaceMakeoverLearningCandidates();
+    const [
+      result,
+      followupOperations,
+    ] = await Promise.all([
+      generateSpaceMakeoverLearningCandidates(),
+      getSpaceMakeoverFollowupOperationsInsights(),
+    ]);
 
     return respond({
       success: true,
       code: "SPACE_MAKEOVER_LEARNING_GENERATED",
+
       generatedCount: result.generatedCount,
       addedCount: result.addedCount,
       refreshedCount: result.refreshedCount,
       existingCount: result.existingCount,
+
       autoActivatedCount: 0,
       heldForReviewCount: result.heldForReviewCount,
       observationCount: result.observationCount,
       sourceOrderCount: result.sourceOrderCount,
+
+      followupOperations,
+
+      automaticFollowupAnalysis: true,
       automaticActivation: false,
       humanApprovalRequiredForActivation: true,
       highRiskChangesRequireHumanConfirmation: true,
