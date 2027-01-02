@@ -6,9 +6,7 @@ import {
   useState,
 } from "react";
 
-import type {
-  CSSProperties,
-} from "react";
+import type { CSSProperties } from "react";
 
 const ACCESS_KEY = "aios-founder-access-key";
 
@@ -100,6 +98,11 @@ type ApiResponse = {
   skipped?: boolean;
   snapshot?: Snapshot;
   run?: ControlPlaneRun | null;
+
+  // Founder authentication diagnostics.
+  authFailure?: string;
+  configuredSource?: string;
+  requestSource?: string;
 };
 
 const styles: Record<string, CSSProperties> = {
@@ -336,10 +339,51 @@ function MetricCard({
   );
 }
 
+async function readApiResponse(
+  response: Response,
+): Promise<ApiResponse> {
+  try {
+    const value: unknown = await response.json();
+
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    ) {
+      return value as ApiResponse;
+    }
+
+    return {};
+  } catch {
+    return {
+      error: `服务器返回了无法解析的响应（HTTP ${response.status}）。`,
+    };
+  }
+}
+
+function getAuthenticationError(
+  data: ApiResponse,
+): string {
+  const failure = data.authFailure ?? "unknown";
+
+  const failureMessages: Record<string, string> = {
+    "not-configured": "服务器没有读取到 Founder 密钥配置。",
+    "missing-key": "请求没有携带有效的 Founder 密钥。",
+    "invalid-key": "请求携带的密钥与服务器配置不匹配。",
+  };
+
+  return [
+    "Founder 身份验证失败。",
+    `原因：${failureMessages[failure] ?? failure}`,
+    `服务器配置来源：${data.configuredSource ?? "服务器未提供诊断信息"}`,
+    `请求头来源：${data.requestSource ?? "服务器未提供诊断信息"}`,
+    "请确认当前页面使用的是最新 Preview 部署，并重新输入 Founder Access Key。",
+  ].join("\n");
+}
+
 export default function ControlPlanePage() {
   const [accessKey, setAccessKey] = useState("");
-  const [snapshot, setSnapshot] =
-    useState<Snapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
@@ -372,20 +416,19 @@ export default function ControlPlanePage() {
           },
         );
 
-        const data =
-          (await response.json()) as ApiResponse;
+        const data = await readApiResponse(response);
 
         if (!response.ok || !data.snapshot) {
           if (response.status === 401) {
             throw new Error(
-              "Founder 身份验证失败，请检查 Access Key。",
+              getAuthenticationError(data),
             );
           }
 
           if (response.status === 503) {
             throw new Error(
-              data.code ||
-                data.error ||
+              data.error ||
+                data.code ||
                 "控制中枢暂不可用，请检查 Redis 和服务状态。",
             );
           }
@@ -393,7 +436,7 @@ export default function ControlPlanePage() {
           throw new Error(
             data.error ||
               data.code ||
-              "读取控制中枢失败。",
+              `读取控制中枢失败（HTTP ${response.status}）。`,
           );
         }
 
@@ -444,14 +487,19 @@ export default function ControlPlanePage() {
         },
       );
 
-      const data =
-        (await response.json()) as ApiResponse;
+      const data = await readApiResponse(response);
 
       if (!response.ok) {
+        if (response.status === 401) {
+          throw new Error(
+            getAuthenticationError(data),
+          );
+        }
+
         throw new Error(
           data.error ||
             data.code ||
-            "统一调度执行失败。",
+            `统一调度执行失败（HTTP ${response.status}）。`,
         );
       }
 
@@ -486,8 +534,7 @@ export default function ControlPlanePage() {
   }, []);
 
   useEffect(() => {
-    const saved =
-      localStorage.getItem(ACCESS_KEY);
+    const saved = localStorage.getItem(ACCESS_KEY);
 
     if (saved) {
       setAccessKey(saved);
@@ -501,15 +548,13 @@ export default function ControlPlanePage() {
   const state = snapshot?.state;
   const latest = state?.latestRun;
   const readiness = snapshot?.runtimeReadiness;
-
   const backfill = queue?.backfill;
 
-  const backfillLabel =
-    backfill?.completed
-      ? "历史迁移已完成"
-      : backfill?.initialized
-        ? "历史迁移进行中"
-        : "等待启动历史迁移";
+  const backfillLabel = backfill?.completed
+    ? "历史迁移已完成"
+    : backfill?.initialized
+      ? "历史迁移进行中"
+      : "等待启动历史迁移";
 
   return (
     <main style={styles.page}>
@@ -558,9 +603,7 @@ export default function ControlPlanePage() {
               type="button"
               style={{
                 ...styles.button,
-                ...(loading
-                  ? styles.disabledButton
-                  : {}),
+                ...(loading ? styles.disabledButton : {}),
               }}
               disabled={loading || !initialized}
               onClick={() => void load(accessKey)}
@@ -605,9 +648,7 @@ export default function ControlPlanePage() {
                   </div>
 
                   <div style={{ marginTop: 8 }}>
-                    <StatusIndicator
-                      status={snapshot.status}
-                    />
+                    <StatusIndicator status={snapshot.status} />
                   </div>
 
                   <p style={styles.muted}>
@@ -740,9 +781,7 @@ export default function ControlPlanePage() {
                       }}
                     >
                       <strong>{service.name}</strong>
-                      <StatusIndicator
-                        status={service.status}
-                      />
+                      <StatusIndicator status={service.status} />
                     </div>
 
                     <div
@@ -875,9 +914,7 @@ export default function ControlPlanePage() {
                       {outcomeLabel(latest.outcome)}
                     </strong>
 
-                    <StatusIndicator
-                      status={latest.outcome}
-                    />
+                    <StatusIndicator status={latest.outcome} />
                   </div>
 
                   <div style={styles.divider} />
@@ -886,21 +923,11 @@ export default function ControlPlanePage() {
                   <p>
                     触发来源：{triggerLabel(latest.trigger)}
                   </p>
-                  <p>
-                    领取任务：{latest.claimed}
-                  </p>
-                  <p>
-                    完成任务：{latest.processed}
-                  </p>
-                  <p>
-                    失败任务：{latest.failed}
-                  </p>
-                  <p>
-                    死信任务：{latest.deadLettered}
-                  </p>
-                  <p>
-                    剩余任务：{latest.remaining}
-                  </p>
+                  <p>领取任务：{latest.claimed}</p>
+                  <p>完成任务：{latest.processed}</p>
+                  <p>失败任务：{latest.failed}</p>
+                  <p>死信任务：{latest.deadLettered}</p>
+                  <p>剩余任务：{latest.remaining}</p>
                   <p>
                     执行耗时：
                     {formatDuration(latest.durationMs)}
@@ -1002,16 +1029,14 @@ export default function ControlPlanePage() {
                     {readiness.nextAction}
                   </p>
 
-                  {readiness.reasons?.map(
-                    (reason, index) => (
-                      <p
-                        key={`${index}-${reason}`}
-                        style={styles.muted}
-                      >
-                        · {reason}
-                      </p>
-                    ),
-                  )}
+                  {readiness.reasons?.map((reason, index) => (
+                    <p
+                      key={`${index}-${reason}`}
+                      style={styles.muted}
+                    >
+                      · {reason}
+                    </p>
+                  ))}
                 </>
               ) : (
                 <p style={styles.muted}>
@@ -1122,6 +1147,7 @@ export default function ControlPlanePage() {
               color: "#b91c1c",
               marginTop: 12,
               overflowWrap: "anywhere",
+              whiteSpace: "pre-wrap",
             }}
           >
             {error}
