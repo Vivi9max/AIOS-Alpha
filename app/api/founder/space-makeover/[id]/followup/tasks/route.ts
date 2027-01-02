@@ -21,6 +21,10 @@ import {
   updateSpaceMakeoverFollowupTask,
 } from "@/lib/commercial/space-makeover-followup-tasks";
 
+import {
+  getSpaceMakeoverRuntimeReadiness,
+} from "@/lib/commercial/space-makeover-runtime-readiness";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -123,11 +127,37 @@ function errorResponse(error: unknown) {
 }
 
 /**
+ * 运行状态属于辅助监测数据。
+ *
+ * 监测数据暂不可用时返回 null，
+ * 不影响订单任务和客户交付工作。
+ */
+async function readRuntimeReadinessSafely() {
+  try {
+    return await getSpaceMakeoverRuntimeReadiness();
+  } catch (error) {
+    console.error(
+      "[SPACE_MAKEOVER_RUNTIME_READINESS_READ_FAILED]",
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unknown runtime readiness error",
+        timestamp: Date.now(),
+      },
+    );
+
+    return null;
+  }
+}
+
+/**
  * GET
  *
  * 1. 读取真实订单跟进状态。
  * 2. 自动同步持久化任务。
  * 3. 返回任务列表和运营统计。
+ * 4. 返回后台运行状态及架构升级建议。
  *
  * 只进行内部数据同步，不会联系客户。
  */
@@ -141,19 +171,20 @@ export async function GET(
   try {
     const { id } = await context.params;
 
-    // 根据真实订单状态自动同步跟进任务。
     const followup =
       await getSpaceMakeoverFollowup(id);
 
     await syncSpaceMakeoverFollowupTask(followup);
 
-    // 获取当前任务列表。
-    const tasks =
-      await listSpaceMakeoverFollowupTasks(id);
-
-    // 根据持久化任务计算运营统计。
-    const insights =
-      await getSpaceMakeoverFollowupTaskInsights(id);
+    const [
+      tasks,
+      insights,
+      runtimeReadiness,
+    ] = await Promise.all([
+      listSpaceMakeoverFollowupTasks(id),
+      getSpaceMakeoverFollowupTaskInsights(id),
+      readRuntimeReadinessSafely(),
+    ]);
 
     return respond({
       success: true,
@@ -163,11 +194,16 @@ export async function GET(
       followup,
       insights,
 
+      runtimeReadiness,
+
       automaticTaskSync: true,
       automaticInsights: true,
+      automaticRuntimeMonitoring: true,
 
       automaticCustomerContact: false,
       externalMessageSent: false,
+      automaticScheduleUpgrade: false,
+      automaticPaidResourceProvisioning: false,
     });
   } catch (error) {
     return errorResponse(error);
@@ -259,7 +295,6 @@ export async function POST(
       );
     }
 
-    // 更新任务状态。
     const task =
       await updateSpaceMakeoverFollowupTask({
         orderId: id,
@@ -271,13 +306,15 @@ export async function POST(
             : "",
       });
 
-    // 返回更新后的任务列表。
-    const tasks =
-      await listSpaceMakeoverFollowupTasks(id);
-
-    // 同步返回最新运营统计。
-    const insights =
-      await getSpaceMakeoverFollowupTaskInsights(id);
+    const [
+      tasks,
+      insights,
+      runtimeReadiness,
+    ] = await Promise.all([
+      listSpaceMakeoverFollowupTasks(id),
+      getSpaceMakeoverFollowupTaskInsights(id),
+      readRuntimeReadinessSafely(),
+    ]);
 
     return respond({
       success: true,
@@ -286,8 +323,10 @@ export async function POST(
       task,
       tasks,
       insights,
+      runtimeReadiness,
 
       automaticInsights: true,
+      automaticRuntimeMonitoring: true,
       externalMessageSent: false,
       automaticCustomerContact: false,
     });
