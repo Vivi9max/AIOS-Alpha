@@ -72,10 +72,15 @@ const PUBLIC_PATHS = [
   "/api/space-makeover/inquiries",
   "/api/space-makeover/delivery",
   "/api/space-makeover/quote",
- 
+
   // Space Makeover Founder operations.
   "/founder/space-makeover",
   "/api/founder/space-makeover",
+
+  // AIOS unified Control Plane.
+  // The page and API perform their own Founder authentication.
+  "/founder/control-plane",
+  "/api/founder/control-plane",
 ];
 
 function isPublicPath(
