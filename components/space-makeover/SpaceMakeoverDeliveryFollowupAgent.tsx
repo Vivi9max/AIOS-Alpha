@@ -39,6 +39,37 @@ type Task = {
   outcomeNote: string;
 };
 
+type RuntimeReadiness = {
+  available: boolean;
+  currentMode: "scheduled";
+  recommendation:
+    | "collecting_data"
+    | "stable"
+    | "monitor"
+    | "evaluate_event_driven"
+    | "investigate_failures";
+  realtimeUpgradeRecommended: boolean;
+  sampleCount: number;
+  recentFailureCount: number;
+  latestRun: {
+    outcome: "success" | "partial_failure" | "failed";
+    orderCount: number;
+    processedCount: number;
+    failedCount: number;
+    durationMs: number;
+    timestamp: number;
+  } | null;
+  metrics: {
+    latestOrderCount: number;
+    latestOpenTaskCount: number | null;
+    latestDurationMs: number | null;
+    averageDurationMs: number | null;
+  };
+  reasons: string[];
+  nextAction: string;
+  generatedAt: number;
+};
+
 type Props = {
   orderId: string;
 };
@@ -71,6 +102,37 @@ function taskStateLabel(state: Task["state"]) {
   }
 }
 
+function runtimeRecommendationLabel(
+  value: RuntimeReadiness["recommendation"],
+) {
+  switch (value) {
+    case "collecting_data":
+      return "数据积累中";
+    case "stable":
+      return "运行稳定";
+    case "monitor":
+      return "持续观察";
+    case "evaluate_event_driven":
+      return "建议评估实时机制";
+    case "investigate_failures":
+      return "需要排查运行异常";
+  }
+}
+
+function formatDuration(value: number | null) {
+  if (value === null) return "暂无数据";
+
+  if (value < 1000) {
+    return `${value} ms`;
+  }
+
+  return `${(value / 1000).toFixed(1)} 秒`;
+}
+
+function formatTime(value: number) {
+  return new Date(value).toLocaleString();
+}
+
 export default function SpaceMakeoverDeliveryFollowupAgent({
   orderId,
 }: Props) {
@@ -78,6 +140,10 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
     useState<Followup | null>(null);
 
   const [tasks, setTasks] = useState<Task[]>([]);
+
+  const [runtime, setRuntime] =
+    useState<RuntimeReadiness | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -121,10 +187,18 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
       }
 
       setFollowup(data.followup as Followup);
+
       setTasks(
         Array.isArray(data.tasks)
           ? (data.tasks as Task[])
           : [],
+      );
+
+      setRuntime(
+        data.runtimeReadiness &&
+        typeof data.runtimeReadiness === "object"
+          ? (data.runtimeReadiness as RuntimeReadiness)
+          : null,
       );
     } catch (loadError) {
       setError(
@@ -192,7 +266,15 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
           : [],
       );
 
+      setRuntime(
+        data.runtimeReadiness &&
+        typeof data.runtimeReadiness === "object"
+          ? (data.runtimeReadiness as RuntimeReadiness)
+          : runtime,
+      );
+
       setOutcomeNote("");
+      setCopied(false);
     } catch (updateError) {
       setError(
         updateError instanceof Error
@@ -358,6 +440,196 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* 运行状态与架构升级建议 */}
+          <div
+            style={{
+              padding: 12,
+              marginBottom: 12,
+              border: "1px solid #e2e8f0",
+              borderRadius: 10,
+              background: "#f8fafc",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>
+                AIOS 自动运行监测
+              </strong>
+
+              <span
+                style={{
+                  padding: "4px 8px",
+                  borderRadius: 20,
+                  background: "#e2e8f0",
+                  color: "#334155",
+                  fontSize: 10,
+                  fontWeight: 700,
+                }}
+              >
+                {runtime
+                  ? runtimeRecommendationLabel(
+                      runtime.recommendation,
+                    )
+                  : "等待运行数据"}
+              </span>
+            </div>
+
+            {runtime ? (
+              <>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns:
+                      "repeat(2, minmax(0, 1fr))",
+                    gap: 8,
+                    marginTop: 10,
+                  }}
+                >
+                  {[
+                    {
+                      label: "当前运行模式",
+                      value: "定时自动运行",
+                    },
+                    {
+                      label: "近 7 天样本",
+                      value: `${runtime.sampleCount} 次`,
+                    },
+                    {
+                      label: "最近扫描订单",
+                      value: `${runtime.metrics.latestOrderCount} 笔`,
+                    },
+                    {
+                      label: "最近执行耗时",
+                      value: formatDuration(
+                        runtime.metrics.latestDurationMs,
+                      ),
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      style={{
+                        padding: 9,
+                        borderRadius: 8,
+                        background: "#ffffff",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 10,
+                          color: "#64748b",
+                        }}
+                      >
+                        {item.label}
+                      </div>
+
+                      <div
+                        style={{
+                          marginTop: 4,
+                          fontSize: 13,
+                          fontWeight: 700,
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {item.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {runtime.reasons.length > 0 ? (
+                  <div style={{ marginTop: 10 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        marginBottom: 5,
+                      }}
+                    >
+                      系统判断依据
+                    </div>
+
+                    {runtime.reasons.map((reason, index) => (
+                      <p
+                        key={`${index}-${reason}`}
+                        style={{
+                          margin: "4px 0",
+                          fontSize: 11,
+                          lineHeight: 1.65,
+                          color: "#475569",
+                        }}
+                      >
+                        · {reason}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: 10,
+                    borderRadius: 8,
+                    background: "#ffffff",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                    }}
+                  >
+                    下一步建议
+                  </div>
+
+                  <p
+                    style={{
+                      margin: "5px 0 0",
+                      fontSize: 11,
+                      lineHeight: 1.7,
+                      color: "#475569",
+                    }}
+                  >
+                    {runtime.nextAction}
+                  </p>
+                </div>
+
+                <p
+                  style={{
+                    margin: "8px 0 0",
+                    fontSize: 10,
+                    lineHeight: 1.6,
+                    color: "#64748b",
+                  }}
+                >
+                  最近一次运行：
+                  {runtime.latestRun
+                    ? formatTime(runtime.latestRun.timestamp)
+                    : "尚无记录"}
+                  。系统只提出升级建议，不会自行改变运行频率或开通付费资源。
+                </p>
+              </>
+            ) : (
+              <p
+                style={{
+                  margin: "8px 0 0",
+                  fontSize: 11,
+                  lineHeight: 1.7,
+                  color: "#64748b",
+                }}
+              >
+                运行监测数据暂不可用，订单跟进功能仍可正常使用。
+                后台定时任务执行并成功记录后，这里会自动显示运行评估。
+              </p>
+            )}
           </div>
 
           <div
@@ -559,8 +831,7 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns:
-                    "1fr 1fr",
+                  gridTemplateColumns: "1fr 1fr",
                   gap: 8,
                   marginTop: 10,
                 }}
