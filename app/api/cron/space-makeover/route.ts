@@ -31,6 +31,11 @@ import {
   type SpaceMakeoverAutomationRunOutcome,
 } from "@/lib/commercial/space-makeover-runtime-readiness";
 
+import {
+  acquireSpaceMakeoverCronLease,
+  releaseSpaceMakeoverCronLease,
+} from "@/lib/commercial/space-makeover-cron-lock";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -84,17 +89,10 @@ async function recordRunSafely(input: {
       },
     );
 
-    // 运行遥测故障不能覆盖真实订单同步结果。
     return false;
   }
 }
 
-/**
- * 有限并发处理订单。
- *
- * 每个订单独立失败记录，不因单笔订单异常
- * 而丢失其他订单已经完成的同步结果。
- */
 async function syncOrders(
   orderIds: string[],
 ): Promise<{
@@ -157,9 +155,8 @@ async function syncOrders(
 /**
  * Vercel Cron entry.
  *
- * 自动同步订单跟进任务及学习候选，
- * 同时记录运行指标并判断是否需要评估
- * 更及时的事件驱动运行架构。
+ * Redis 租约防止多个 Cron 实例同时扫描订单。
+ * 订单同步保持幂等，失败订单在后续调度中重试。
  *
  * 不发送外部消息，不修改报价或财务数据，
  * 不自动增加调度频率或付费资源。
@@ -174,6 +171,48 @@ export async function GET(request: NextRequest) {
         code: "SPACE_MAKEOVER_CRON_UNAUTHORIZED",
       },
       401,
+    );
+  }
+
+  let lease;
+
+  try {
+    lease = await acquireSpaceMakeoverCronLease();
+  } catch (error) {
+    console.error(
+      "[SPACE_MAKEOVER_CRON_LOCK_UNAVAILABLE]",
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unknown lock error",
+        timestamp: Date.now(),
+      },
+    );
+
+    return response(
+      {
+        success: false,
+        code: "SPACE_MAKEOVER_CRON_LOCK_UNAVAILABLE",
+        message:
+          "无法确认后台执行锁状态，本轮任务已安全停止。",
+      },
+      503,
+    );
+  }
+
+  if (!lease) {
+    return response(
+      {
+        success: true,
+        code: "SPACE_MAKEOVER_CRON_ALREADY_RUNNING",
+        skipped: true,
+        retryOnNextSchedule: true,
+        message:
+          "已有后台任务持有有效执行租约，本轮跳过以避免重复扫描。",
+        externalMessageSent: false,
+      },
+      202,
     );
   }
 
@@ -192,7 +231,6 @@ export async function GET(request: NextRequest) {
     processedCount = syncResult.processed;
     failedCount = syncResult.failed;
 
-    // 任何订单同步失败时，不宣称本轮完整成功。
     if (syncResult.failed > 0) {
       const durationMs = Date.now() - startedAt;
 
@@ -230,7 +268,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // 所有订单任务同步成功后，生成学习候选。
     const learning =
       await generateSpaceMakeoverLearningCandidates();
 
@@ -342,11 +379,27 @@ export async function GET(request: NextRequest) {
       {
         success: false,
         code: "SPACE_MAKEOVER_CRON_FAILED",
-        message: "后台同步或学习生成失败，请检查运行日志。",
+        message:
+          "后台同步或学习生成失败，请检查运行日志。",
         durationMs,
         timestamp: Date.now(),
       },
       503,
     );
+  } finally {
+    try {
+      await releaseSpaceMakeoverCronLease(lease);
+    } catch (error) {
+      console.error(
+        "[SPACE_MAKEOVER_CRON_LOCK_RELEASE_FAILED]",
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unknown lock release error",
+          timestamp: Date.now(),
+        },
+      );
+    }
   }
 }
