@@ -2,10 +2,6 @@
 
 import { useEffect, useState } from "react";
 
-type Props = {
-  orderId: string;
-};
-
 type Followup = {
   orderId: string;
   customerName: string;
@@ -26,33 +22,74 @@ type Followup = {
   externalMessageSent: false;
 };
 
+type Task = {
+  id: string;
+  orderId: string;
+  title: string;
+  reason: string;
+  draft: string;
+  canContactCustomer: boolean;
+  state:
+    | "open"
+    | "completed"
+    | "dismissed"
+    | "superseded";
+  createdAt: number;
+  updatedAt: number;
+  outcomeNote: string;
+};
+
+type Props = {
+  orderId: string;
+};
+
 const SESSION_KEY = "aios-founder-access-key";
 
 function founderHeaders(): Record<string, string> {
-  if (typeof window === "undefined") {
-    return {};
-  }
+  if (typeof window === "undefined") return {};
 
   const key =
-    window.sessionStorage.getItem(SESSION_KEY)?.trim() ?? "";
+    window.sessionStorage
+      .getItem(SESSION_KEY)
+      ?.trim() ?? "";
 
   return key
     ? { "x-aios-founder-key": key }
     : {};
 }
 
+function taskStateLabel(state: Task["state"]) {
+  switch (state) {
+    case "open":
+      return "待处理";
+    case "completed":
+      return "已完成";
+    case "dismissed":
+      return "已暂缓";
+    case "superseded":
+      return "已更新";
+  }
+}
+
 export default function SpaceMakeoverDeliveryFollowupAgent({
   orderId,
 }: Props) {
-  const [followup, setFollowup] = useState<Followup | null>(null);
+  const [followup, setFollowup] =
+    useState<Followup | null>(null);
+
+  const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [outcomeNote, setOutcomeNote] = useState("");
   const [copied, setCopied] = useState(false);
 
-  async function loadFollowup() {
+  const openTask =
+    tasks.find((task) => task.state === "open") ?? null;
+
+  async function loadData() {
     setLoading(true);
     setError("");
-    setCopied(false);
 
     try {
       const headers = founderHeaders();
@@ -62,7 +99,9 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
       }
 
       const response = await fetch(
-        `/api/founder/space-makeover/${encodeURIComponent(orderId)}/followup`,
+        `/api/founder/space-makeover/${encodeURIComponent(
+          orderId,
+        )}/followup/tasks`,
         {
           method: "GET",
           cache: "no-store",
@@ -77,17 +116,21 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
         throw new Error(
           typeof data.code === "string"
             ? data.code
-            : `FOLLOWUP_LOAD_FAILED_HTTP_${response.status}`,
+            : `TASK_LOAD_FAILED_HTTP_${response.status}`,
         );
       }
 
       setFollowup(data.followup as Followup);
+      setTasks(
+        Array.isArray(data.tasks)
+          ? (data.tasks as Task[])
+          : [],
+      );
     } catch (loadError) {
-      setFollowup(null);
       setError(
         loadError instanceof Error
           ? loadError.message
-          : "FOLLOWUP_LOAD_FAILED",
+          : "FOLLOWUP_TASK_LOAD_FAILED",
       );
     } finally {
       setLoading(false);
@@ -95,24 +138,94 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
   }
 
   useEffect(() => {
-    void loadFollowup();
-    // Reload only when the selected order changes.
+    void loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId]);
 
+  async function updateTask(
+    mode: "complete" | "dismiss",
+  ) {
+    if (!openTask || saving) return;
+
+    setSaving(true);
+    setError("");
+
+    try {
+      const headers = founderHeaders();
+
+      if (!headers["x-aios-founder-key"]) {
+        throw new Error("FOUNDER_ACCESS_KEY_MISSING");
+      }
+
+      const response = await fetch(
+        `/api/founder/space-makeover/${encodeURIComponent(
+          orderId,
+        )}/followup/tasks`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            ...headers,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            mode,
+            taskId: openTask.id,
+            outcomeNote,
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          typeof data.code === "string"
+            ? data.code
+            : `TASK_UPDATE_FAILED_HTTP_${response.status}`,
+        );
+      }
+
+      setTasks(
+        Array.isArray(data.tasks)
+          ? (data.tasks as Task[])
+          : [],
+      );
+
+      setOutcomeNote("");
+    } catch (updateError) {
+      setError(
+        updateError instanceof Error
+          ? updateError.message
+          : "FOLLOWUP_TASK_UPDATE_FAILED",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function copyDraft() {
-    if (!followup?.canContactCustomer || !followup.draft) {
+    const draft = openTask?.draft || followup?.draft;
+
+    if (!draft || !followup?.canContactCustomer) {
       return;
     }
 
     try {
-      await navigator.clipboard.writeText(followup.draft);
+      await navigator.clipboard.writeText(draft);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setError("COPY_FAILED");
     }
   }
+
+  const completedCount = tasks.filter(
+    (task) => task.state === "completed",
+  ).length;
+
+  const dismissedCount = tasks.filter(
+    (task) => task.state === "dismissed",
+  ).length;
 
   return (
     <section
@@ -134,11 +247,11 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
           marginBottom: 5,
         }}
       >
-        SPACE MAKEOVER · AGENT
+        SPACE MAKEOVER · AUTONOMOUS AGENT
       </div>
 
-      <h3 style={{ margin: 0, fontSize: 15 }}>
-        客户交付跟进
+      <h3 style={{ margin: 0, fontSize: 16 }}>
+        智能订单跟进中心
       </h3>
 
       <p
@@ -149,12 +262,13 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
           color: "#64748b",
         }}
       >
-        自动核对交付状态和客户验收记录，生成必要的跟进建议。不会自动联系客户。
+        系统自动检查订单、交付归档和客户验收状态，
+        生成并维护跟进任务。普通任务无需逐条审批。
       </p>
 
       {loading ? (
         <p style={{ fontSize: 12, color: "#64748b" }}>
-          Agent 正在核对订单、交付归档和客户验收记录…
+          正在自动核对订单并同步任务…
         </p>
       ) : error ? (
         <div>
@@ -167,15 +281,15 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
               overflowWrap: "anywhere",
             }}
           >
-            跟进分析暂不可用：{error}
+            {error}
           </p>
 
           <button
             type="button"
-            onClick={() => void loadFollowup()}
+            onClick={() => void loadData()}
             style={{
-              minHeight: 36,
-              padding: "0 12px",
+              minHeight: 38,
+              padding: "0 13px",
               border: "1px solid #cbd5e1",
               borderRadius: 8,
               background: "#ffffff",
@@ -188,13 +302,70 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
           </button>
         </div>
       ) : followup ? (
-        <div>
+        <>
           <div
             style={{
-              padding: 11,
+              display: "grid",
+              gridTemplateColumns:
+                "repeat(3, minmax(0, 1fr))",
+              gap: 7,
+              marginBottom: 12,
+            }}
+          >
+            {[
+              {
+                label: "当前待处理",
+                value: tasks.filter(
+                  (task) => task.state === "open",
+                ).length,
+              },
+              {
+                label: "已完成",
+                value: completedCount,
+              },
+              {
+                label: "已暂缓",
+                value: dismissedCount,
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                style={{
+                  padding: 10,
+                  borderRadius: 9,
+                  background: "#f8fafc",
+                  textAlign: "center",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 20,
+                    fontWeight: 750,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {item.value}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 3,
+                    fontSize: 10,
+                    color: "#64748b",
+                  }}
+                >
+                  {item.label}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div
+            style={{
+              padding: 12,
               borderRadius: 9,
               background: "#f8fafc",
-              marginBottom: 10,
+              marginBottom: 12,
             }}
           >
             <strong style={{ fontSize: 13 }}>
@@ -217,17 +388,23 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
             style={{
               display: "flex",
               flexWrap: "wrap",
-              gap: 7,
-              marginBottom: 10,
+              gap: 8,
+              marginBottom: 12,
               fontSize: 11,
               color: "#64748b",
             }}
           >
-            <span>归档版本：{followup.archiveCount}</span>
+            <span>
+              归档版本：{followup.archiveCount}
+            </span>
+
             <span>
               客户链接：
-              {followup.hasActiveCustomerLink ? "有效" : "无有效链接"}
+              {followup.hasActiveCustomerLink
+                ? "有效"
+                : "无有效链接"}
             </span>
+
             <span>
               客户验收：
               {followup.customerAccepted === true
@@ -238,83 +415,303 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
             </span>
           </div>
 
-          {followup.canContactCustomer && followup.draft ? (
-            <>
+          {openTask ? (
+            <div
+              style={{
+                border: "1px solid #cbd5e1",
+                borderRadius: 10,
+                padding: 12,
+              }}
+            >
               <div
                 style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  marginBottom: 7,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  marginBottom: 8,
                 }}
               >
-                客户跟进话术（发送前请核对）
+                <strong style={{ fontSize: 13 }}>
+                  当前自动任务
+                </strong>
+
+                <span
+                  style={{
+                    fontSize: 10,
+                    color: "#475569",
+                    background: "#f1f5f9",
+                    padding: "4px 7px",
+                    borderRadius: 20,
+                  }}
+                >
+                  待处理
+                </span>
               </div>
 
               <div
                 style={{
-                  padding: 12,
-                  border: "1px solid #e2e8f0",
-                  borderRadius: 9,
-                  background: "#ffffff",
                   fontSize: 13,
-                  lineHeight: 1.85,
-                  whiteSpace: "pre-wrap",
-                  overflowWrap: "anywhere",
+                  fontWeight: 700,
+                  lineHeight: 1.6,
                 }}
               >
-                {followup.draft}
+                {openTask.title}
               </div>
 
-              <button
-                type="button"
-                onClick={() => void copyDraft()}
+              <p
                 style={{
-                  width: "100%",
-                  minHeight: 40,
-                  marginTop: 10,
-                  border: "1px solid #cbd5e1",
-                  borderRadius: 8,
-                  background: "#f8fafc",
-                  color: "#0f172a",
+                  margin: "6px 0 10px",
                   fontSize: 12,
-                  fontWeight: 700,
-                  cursor: "pointer",
+                  lineHeight: 1.7,
+                  color: "#475569",
                 }}
               >
-                {copied ? "已复制" : "复制跟进话术"}
-              </button>
+                {openTask.reason}
+              </p>
+
+              {openTask.canContactCustomer &&
+              openTask.draft ? (
+                <>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 700,
+                      marginBottom: 6,
+                    }}
+                  >
+                    客户沟通草稿
+                  </div>
+
+                  <div
+                    style={{
+                      padding: 11,
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 8,
+                      background: "#ffffff",
+                      fontSize: 12,
+                      lineHeight: 1.85,
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {openTask.draft}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void copyDraft()}
+                    style={{
+                      width: "100%",
+                      minHeight: 39,
+                      marginTop: 8,
+                      border: "1px solid #cbd5e1",
+                      borderRadius: 8,
+                      background: "#f8fafc",
+                      color: "#0f172a",
+                      fontSize: 12,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {copied
+                      ? "已复制沟通草稿"
+                      : "复制客户沟通草稿"}
+                  </button>
+                </>
+              ) : null}
+
+              <div style={{ marginTop: 12 }}>
+                <label
+                  htmlFor="space-followup-outcome"
+                  style={{
+                    display: "block",
+                    fontSize: 11,
+                    fontWeight: 650,
+                    color: "#475569",
+                    marginBottom: 5,
+                  }}
+                >
+                  处理结果备注（选填）
+                </label>
+
+                <textarea
+                  id="space-followup-outcome"
+                  value={outcomeNote}
+                  onChange={(event) =>
+                    setOutcomeNote(event.target.value)
+                  }
+                  rows={2}
+                  maxLength={500}
+                  placeholder="例如：已补齐资料；已复制并发送消息；客户暂时不需要调整。"
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    padding: 10,
+                    border: "1px solid #cbd5e1",
+                    borderRadius: 8,
+                    fontSize: 12,
+                    lineHeight: 1.6,
+                    resize: "vertical",
+                  }}
+                />
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns:
+                    "1fr 1fr",
+                  gap: 8,
+                  marginTop: 10,
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void updateTask("complete")}
+                  style={{
+                    minHeight: 42,
+                    border: "none",
+                    borderRadius: 8,
+                    background: "#0f172a",
+                    color: "#ffffff",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    opacity: saving ? 0.6 : 1,
+                  }}
+                >
+                  {saving ? "保存中…" : "标记已处理"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void updateTask("dismiss")}
+                  style={{
+                    minHeight: 42,
+                    border: "1px solid #cbd5e1",
+                    borderRadius: 8,
+                    background: "#ffffff",
+                    color: "#475569",
+                    fontSize: 12,
+                    fontWeight: 650,
+                    opacity: saving ? 0.6 : 1,
+                  }}
+                >
+                  暂时不处理
+                </button>
+              </div>
 
               <p
                 style={{
                   margin: "8px 0 0",
-                  fontSize: 11,
-                  lineHeight: 1.65,
+                  fontSize: 10,
+                  lineHeight: 1.6,
                   color: "#64748b",
                 }}
               >
-                复制后由你决定是否发送。客户回复后，请在现有订单交付复盘中记录真实反馈和验收结果。
+                标记已处理只记录内部任务结果，
+                不会自动代表客户验收或付款。
               </p>
-            </>
+            </div>
           ) : (
-            <p
+            <div
               style={{
-                margin: 0,
+                padding: 13,
+                borderRadius: 9,
+                background: "#f8fafc",
                 fontSize: 12,
                 lineHeight: 1.7,
-                color: "#64748b",
+                color: "#475569",
               }}
             >
-              当前无需发送客户跟进消息。
-            </p>
+              {followup.customerAccepted
+                ? "客户已确认验收。系统已自动关闭相关跟进任务。"
+                : "当前没有待处理任务。系统会在订单状态变化后自动更新任务。"}
+            </div>
           )}
+
+          {tasks.length > 0 ? (
+            <details style={{ marginTop: 12 }}>
+              <summary
+                style={{
+                  cursor: "pointer",
+                  fontSize: 12,
+                  fontWeight: 650,
+                  color: "#475569",
+                }}
+              >
+                查看历史任务（{tasks.length}）
+              </summary>
+
+              <div
+                style={{
+                  display: "grid",
+                  gap: 7,
+                  marginTop: 9,
+                }}
+              >
+                {tasks.map((task) => (
+                  <div
+                    key={task.id}
+                    style={{
+                      padding: 9,
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <strong
+                        style={{
+                          fontSize: 11,
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {task.title}
+                      </strong>
+
+                      <span
+                        style={{
+                          flexShrink: 0,
+                          fontSize: 10,
+                          color: "#64748b",
+                        }}
+                      >
+                        {taskStateLabel(task.state)}
+                      </span>
+                    </div>
+
+                    {task.outcomeNote ? (
+                      <p
+                        style={{
+                          margin: "5px 0 0",
+                          fontSize: 10,
+                          lineHeight: 1.6,
+                          color: "#64748b",
+                        }}
+                      >
+                        记录：{task.outcomeNote}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </details>
+          ) : null}
 
           <button
             type="button"
-            onClick={() => void loadFollowup()}
+            onClick={() => void loadData()}
             style={{
               width: "100%",
               minHeight: 36,
-              marginTop: 10,
+              marginTop: 12,
               border: "1px solid #e2e8f0",
               borderRadius: 8,
               background: "#ffffff",
@@ -323,9 +720,9 @@ export default function SpaceMakeoverDeliveryFollowupAgent({
               fontWeight: 650,
             }}
           >
-            重新核对订单状态
+            重新核对并同步任务
           </button>
-        </div>
+        </>
       ) : null}
     </section>
   );
